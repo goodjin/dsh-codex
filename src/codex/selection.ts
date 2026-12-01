@@ -13,6 +13,9 @@
  * - 有文件、没有标记    → 按勾选过滤；名单为空仍然全显（防零模型事故）；
  * - 有文件、带隐藏标记  → 一个都不发布，整组从选择器消失（用户明确关掉的）。
  *
+ * 关掉只加标记、**不动勾选**：重新打开时回到关掉前那一份勾选，而不是全显。
+ * 没有自定义勾选可恢复时（从没勾过）关掉回落成空名单，重新打开删文件回到全显。
+ *
  * 内存里留一份快照：模型行发布清单是同步路径（`modelsFor`），而读文件是异步的；
  * 设置里改完勾选要立刻生效，所以改完既落盘也换快照，再让模型行重新发布一次。
  */
@@ -99,14 +102,34 @@ export async function saveSelection(ids: readonly string[]): Promise<void> {
 }
 
 /**
- * 用户显式关掉整组：落带隐藏标记的空名单 + 换内存快照。
+ * 用户显式关掉整组：落「原勾选 + 隐藏标记」+ 换内存快照。
  *
  * 只有这条路径会真的让 Codex 组从模型选择器里消失；零模型事故的兜底
  * （空名单 = 没勾过 = 全显）不会被它破坏，因为兜底只看「有没有隐藏标记」。
+ *
+ * 勾选原样保留在同一个文件里（`ids` 不动，只加 `hidden`）：关掉不是「清空勾选」，
+ * 重新打开时用户仍然拿到关掉前那一份。
  */
 export async function hideSelection(): Promise<void> {
-  await writeSelectionRecord(CODEX_SELECTION_SCOPE, { ids: [], hidden: true })
-  adopt({ ids: [], hidden: true })
+  const ids = current ?? []
+  await writeSelectionRecord(CODEX_SELECTION_SCOPE, { ids, hidden: true })
+  adopt({ ids, hidden: true })
+}
+
+/**
+ * 重新打开整组：去掉隐藏标记，恢复成关掉前那份勾选。
+ *
+ * 没有可恢复的自定义勾选（从没勾过、之前关掉落的是空名单）时删掉落盘文件，
+ * 回到「没勾过 = 全显」的老兜底。
+ */
+export async function showSelection(): Promise<void> {
+  const ids = current ?? []
+  if (ids.length === 0) {
+    await resetSelection()
+    return
+  }
+  await writeSelectionRecord(CODEX_SELECTION_SCOPE, { ids, hidden: false })
+  adopt({ ids, hidden: false })
 }
 
 /**

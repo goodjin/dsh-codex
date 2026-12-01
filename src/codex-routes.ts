@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { loadCredential } from './codex/auth.ts'
 import { loadCatalog } from './codex/catalog.ts'
 import { startCodexLogin } from './codex/login.ts'
-import { currentHidden, currentSelection, hideSelection, resetSelection, saveSelection } from './codex/selection.ts'
+import { currentHidden, currentSelection, hideSelection, resetSelection, saveSelection, showSelection } from './codex/selection.ts'
 import { refreshCodexModels } from './codex-model.ts'
 
 export const name = 'acp-codex-routes'
@@ -92,21 +92,21 @@ export function apply(ctx: RouteContext): void {
               send(res, { ok: true, models: fresh, selected: currentSelection() ?? fresh.map(m => m.id), custom: currentSelection() !== undefined, hidden: currentHidden(), default: fresh.map(m => m.id) })
               return
             }
-            // visible=false：用户关掉「在模型选择器里显示 Codex」——落带隐藏标记的空名单，
-            // 宿主重新发布空清单，整组从目录里消失。visible=true：删掉落盘文件，回到全显。
+            // visible=false：用户关掉「在模型选择器里显示 Codex」——只加隐藏标记、不动勾选，
+            // 宿主重新发布空清单，整组从目录里消失。visible=true：去掉标记，恢复关掉前那份勾选。
             // 这条路径与「空名单 = 没勾过 = 全显」的兜底（防零模型事故）分开：
-            // 只有带标记的空名单才隐藏，没有 ids / ids 为空都不隐藏。
-            if (body.visible === false) {
-              await hideSelection()
+            // 只有带标记的名单才隐藏，没有 ids / ids 为空且没标记都不隐藏。
+            if (body.visible === false || body.visible === true) {
+              if (body.visible) await showSelection()
+              else await hideSelection()
               // 等发布落地再应答：界面下一步要刷新的就是这份目录。
               await refreshCodexModels()
-              send(res, { ok: true, selected: [], custom: true, hidden: true })
-              return
-            }
-            if (body.visible === true) {
-              await resetSelection()
-              await refreshCodexModels()
-              send(res, { ok: true, selected: all, custom: false, hidden: false })
+              send(res, {
+                ok: true,
+                selected: currentSelection() ?? all,
+                custom: currentSelection() !== undefined,
+                hidden: currentHidden(),
+              })
               return
             }
             // 空数组 = 一个都不选；没有 ids 字段 = 回到默认那一份。

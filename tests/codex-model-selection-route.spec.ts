@@ -179,7 +179,43 @@ describe('codex models route (selection)', () => {
     expect(written.hidden).toBe(true)
   })
 
-  it('开关开：删掉落盘文件，模型组回到选择器（全显）', async () => {
+  it('开关关再开：保留关掉前的自定义勾选（不是回到全显）', async () => {
+    const dir = useTempHome()
+    const published: { models: readonly { id: string }[] }[] = []
+    const deps = { onRuntimeModels: (_presetId: string, models: readonly { id: string }[]) => { published.push({ models }) } }
+    const { codexModelStream } = await import('../src/codex-model.ts')
+    codexModelStream({ presets: { 'acp-codex-global': { agent: 'codex-global' } } }, deps)
+
+    const routes = await loadRoutes()
+    const models = routes.find(r => r.path === '/acp-codex/models')!
+    // 先自定义勾一个，等它发布落地。
+    await models.handler(fakeRequest('POST', JSON.stringify({ ids: ['gpt-6-astra'] })), fakeResponse() as unknown as ServerResponse)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(published[published.length - 1]?.models.map(m => m.id)).toEqual(['gpt-6-astra'])
+
+    // 关掉：整组从目录消失，但勾选没被清掉。
+    const hide = fakeResponse()
+    await models.handler(fakeRequest('POST', JSON.stringify({ visible: false })), hide as unknown as ServerResponse)
+    expect(JSON.parse(hide.body())).toMatchObject({ ok: true, selected: ['gpt-6-astra'], custom: true, hidden: true })
+    expect(published[published.length - 1]?.models.map(m => m.id)).toEqual([])
+    const { readFileSync } = await import('node:fs')
+    const hiddenRecord = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
+    expect(hiddenRecord).toEqual({ ids: ['gpt-6-astra'], hidden: true })
+
+    // 重新打开：勾选还是关掉前那份，不是全显。
+    const show = fakeResponse()
+    await models.handler(fakeRequest('POST', JSON.stringify({ visible: true })), show as unknown as ServerResponse)
+    expect(JSON.parse(show.body())).toMatchObject({ ok: true, selected: ['gpt-6-astra'], custom: true, hidden: false })
+    expect(published[published.length - 1]?.models.map(m => m.id)).toEqual(['gpt-6-astra'])
+
+    const get = fakeResponse()
+    await models.handler(fakeRequest('GET'), get as unknown as ServerResponse)
+    expect(JSON.parse(get.body())).toMatchObject({ hidden: false, selected: ['gpt-6-astra'], custom: true })
+    const shownRecord = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
+    expect(shownRecord).toEqual({ ids: ['gpt-6-astra'] })
+  })
+
+  it('开关开（从没勾过）：删掉落盘文件，模型组回到选择器（全显）', async () => {
     const dir = useTempHome()
     const published: { models: readonly { id: string }[] }[] = []
     const deps = { onRuntimeModels: (_presetId: string, models: readonly { id: string }[]) => { published.push({ models }) } }
