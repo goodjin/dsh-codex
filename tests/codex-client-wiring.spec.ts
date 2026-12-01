@@ -45,4 +45,26 @@ describe('client wiring', () => {
     // 「刷新模型列表」要让宿主重新发布清单，只重读设置里那份没用。
     expect(content).toContain("action: 'refresh'")
   })
+
+  /**
+   * 「在模型选择器里显示 Codex」总开关。
+   *
+   * 关掉 = 整个 Codex 组从选择器消失。界面那条 checkbox、落盘请求、
+   * 以及落盘后刷新选择器目录快照，三样缺一，用户都会看到「开关不生效」。
+   */
+  it('设置段带「在模型选择器里显示 Codex」总开关', () => {
+    const content = readFileSync(fileURLToPath(new URL('../src/client/index.tsx', import.meta.url)), 'utf8')
+    expect(content).toContain('data-codex-models-visible')
+    expect(content).toContain('saveVisibility')
+    expect(content).toContain("body: JSON.stringify({ visible })")
+    // 落盘成功后要让选择器那份共享目录快照失效重载。
+    expect(content).toContain('refreshPickerSnapshot')
+    expect(content).toContain('refreshGlobalCatalogSnapshot')
+  })
+
+  it('总开关文案 zh/en 都在词典里', () => {
+    const content = readFileSync(fileURLToPath(new URL('../src/client/locales.ts', import.meta.url)), 'utf8')
+    expect(content).toContain('在模型选择器里显示 Codex')
+    expect(content).toContain('Show Codex in the model picker')
+  })
 })

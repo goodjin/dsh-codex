@@ -2,8 +2,8 @@
  * Codex 宿主路由：会话状态、模型清单、登录。
  *
  * GET /acp-codex/session → 登录状态
- * GET /acp-codex/models → 模型清单 + 用户勾了哪些
- * POST /acp-codex/models → 保存用户勾选的模型
+ * GET /acp-codex/models → 模型清单 + 用户勾了哪些 + 是否显式隐藏
+ * POST /acp-codex/models → 保存用户勾选的模型 / 刷新目录 / 开关「在模型选择器里显示 Codex」
  * POST /acp-codex/login → 启动 OAuth 登录流程（PKCE）
  */
 
@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { loadCredential } from './codex/auth.ts'
 import { loadCatalog } from './codex/catalog.ts'
 import { startCodexLogin } from './codex/login.ts'
-import { currentSelection, resetSelection, saveSelection } from './codex/selection.ts'
+import { currentHidden, currentSelection, hideSelection, resetSelection, saveSelection } from './codex/selection.ts'
 import { refreshCodexModels } from './codex-model.ts'
 
 export const name = 'acp-codex-routes'
@@ -89,7 +89,24 @@ export function apply(ctx: RouteContext): void {
                 contextWindow: m.contextWindow,
                 efforts: m.efforts,
               }))
-              send(res, { ok: true, models: fresh, selected: currentSelection() ?? fresh.map(m => m.id), custom: currentSelection() !== undefined, default: fresh.map(m => m.id) })
+              send(res, { ok: true, models: fresh, selected: currentSelection() ?? fresh.map(m => m.id), custom: currentSelection() !== undefined, hidden: currentHidden(), default: fresh.map(m => m.id) })
+              return
+            }
+            // visible=false：用户关掉「在模型选择器里显示 Codex」——落带隐藏标记的空名单，
+            // 宿主重新发布空清单，整组从目录里消失。visible=true：删掉落盘文件，回到全显。
+            // 这条路径与「空名单 = 没勾过 = 全显」的兜底（防零模型事故）分开：
+            // 只有带标记的空名单才隐藏，没有 ids / ids 为空都不隐藏。
+            if (body.visible === false) {
+              await hideSelection()
+              // 等发布落地再应答：界面下一步要刷新的就是这份目录。
+              await refreshCodexModels()
+              send(res, { ok: true, selected: [], custom: true, hidden: true })
+              return
+            }
+            if (body.visible === true) {
+              await resetSelection()
+              await refreshCodexModels()
+              send(res, { ok: true, selected: all, custom: false, hidden: false })
               return
             }
             // 空数组 = 一个都不选；没有 ids 字段 = 回到默认那一份。
@@ -99,7 +116,7 @@ export function apply(ctx: RouteContext): void {
             // 勾选只失效发布状态，模型清单本身继续用上游那份。
             // 后台重新发布勾选子集：响应不等待，失败也不影响「已保存」。
             void refreshCodexModels().catch(() => {})
-            send(res, { ok: true, selected: ids ?? all, custom: ids !== undefined })
+            send(res, { ok: true, selected: ids ?? all, custom: ids !== undefined, hidden: false })
             return
           }
 
@@ -108,8 +125,10 @@ export function apply(ctx: RouteContext): void {
           send(res, {
             ok: true,
             models,
+            // 显式隐藏时一个都不算选中：界面据此把开关画成关闭态。
             selected: stored ?? all,
             custom: stored !== undefined,
+            hidden: currentHidden(),
             default: all,
           })
         } catch {
@@ -140,12 +159,12 @@ export function apply(ctx: RouteContext): void {
 /**
  * 读请求体。
  *
- * 三种意思：`ids` 数组 = 勾成这些；`action: 'refresh'` = 重读目录并重新发布；
- * 都没有 = 回到默认那一份。
+ * 四种意思：`ids` 数组 = 勾成这些；`action: 'refresh'` = 重读目录并重新发布；
+ * `visible: false/true` = 关掉/恢复「在模型选择器里显示 Codex」；都没有 = 回到默认那一份。
  * @param req - 请求。
  * @returns 请求体里的字段；没有或读不出来是空对象。
  */
-async function readBody(req: IncomingMessage): Promise<{ ids?: string[]; action?: string }> {
+async function readBody(req: IncomingMessage): Promise<{ ids?: string[]; action?: string; visible?: boolean }> {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array))
   const text = Buffer.concat(chunks).toString('utf8')
@@ -153,12 +172,17 @@ async function readBody(req: IncomingMessage): Promise<{ ids?: string[]; action?
   try {
     const parsed: unknown = JSON.parse(text)
     if (typeof parsed !== 'object' || parsed === null) return {}
-    const record = parsed as { ids?: unknown; action?: unknown }
+    const record = parsed as { ids?: unknown; action?: unknown; visible?: unknown }
     const action = typeof record.action === 'string' ? record.action : undefined
+    const visible = typeof record.visible === 'boolean' ? record.visible : undefined
     const ids = Array.isArray(record.ids)
       ? record.ids.filter((id): id is string => typeof id === 'string' && id !== '')
       : undefined
-    return { ...(ids === undefined ? {} : { ids }), ...(action === undefined ? {} : { action }) }
+    return {
+      ...(ids === undefined ? {} : { ids }),
+      ...(action === undefined ? {} : { action }),
+      ...(visible === undefined ? {} : { visible }),
+    }
   } catch {
     return {}
   }
