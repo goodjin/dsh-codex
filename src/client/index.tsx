@@ -197,7 +197,17 @@ function checklistView(
   const visible = filterModels(list.models, query)
   return (
     <div data-codex-models="root" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-      <h4 data-codex-models-title={true}>模型</h4>
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
+        <h4 data-codex-models-title={true}>模型</h4>
+        <button
+          type="button"
+          data-codex-models-refresh={true}
+          disabled={busy}
+          onClick={onRefresh}
+        >
+          刷新模型列表
+        </button>
+      </div>
       <input
         type="search"
         data-codex-models-search={true}
@@ -235,14 +245,6 @@ function checklistView(
           ))}
       </div>
       <div style={{ display: 'flex', gap: '8px' }}>
-        <button
-          type="button"
-          data-codex-models-refresh={true}
-          disabled={busy}
-          onClick={onRefresh}
-        >
-          刷新模型列表
-        </button>
         <button
           type="button"
           data-codex-models-restore={true}
