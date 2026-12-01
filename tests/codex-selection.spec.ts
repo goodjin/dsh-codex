@@ -61,6 +61,54 @@ describe('codex model selection', () => {
     }
   })
 
+  it('显式关掉整组：带隐藏标记的空名单 → 一个模型都不发布（整组从选择器消失）', async () => {
+    const { applySelection } = await import('../src/codex/selection.ts')
+    expect(applySelection([{ id: 'a' }, { id: 'b' }], [], true)).toEqual([])
+  })
+
+  it('关掉后落盘带隐藏标记，重开读回仍是隐藏', async () => {
+    const dir = home()
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = dir
+    try {
+      const { hideSelection, loadSelection, setCurrentSelection, currentHidden, currentSelection } = await import('../src/codex/selection.ts')
+      await hideSelection()
+      const written = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
+      // 空的名单本身不足以表达「隐藏」——必须同时有标记，否则会被当成「没勾过」全显。
+      expect(written.ids).toEqual([])
+      expect(written.hidden).toBe(true)
+
+      // 模拟重启：清掉内存快照后从盘上读回，隐藏状态还在。
+      setCurrentSelection(undefined)
+      expect(currentHidden()).toBe(false)
+      await loadSelection()
+      expect(currentHidden()).toBe(true)
+      expect(currentSelection()).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+
+  it('重新打开开关：删掉落盘文件，隐藏标记消失、回到全显', async () => {
+    const dir = home()
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = dir
+    try {
+      const { hideSelection, resetSelection, currentHidden, currentSelection, applySelection } = await import('../src/codex/selection.ts')
+      await hideSelection()
+      expect(currentHidden()).toBe(true)
+      await resetSelection()
+      expect(currentHidden()).toBe(false)
+      expect(currentSelection()).toBeUndefined()
+      expect(applySelection([{ id: 'a' }])).toEqual([{ id: 'a' }])
+      expect(() => readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')).toThrow()
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+
   it('恢复默认把落盘文件删掉', async () => {
     const dir = home()
     const previous = process.env.DSH_HOME

@@ -17,7 +17,8 @@ import type { SlotCore, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 import { useState, useEffect, useCallback } from 'react'
 
 import { CodexQuotaPills, registerQuotaDock } from './quota-pill.tsx'
-import { NAMESPACE, fallbackT, zh, en } from './locales.ts'
+import { refreshGlobalCatalogSnapshot } from './catalog-refresh.ts'
+import { NAMESPACE, fallbackT, zh, en, type ClientLocaleKey } from './locales.ts'
 
 export const name = '@goodjin2/dsh-codex'
 
@@ -81,7 +82,23 @@ type ModelChecklistState = {
   readonly models: readonly ListedModel[]
   readonly selected: readonly string[]
   readonly custom: boolean
+  /** 用户显式关掉了「在模型选择器里显示 Codex」：整组不进目录。 */
+  readonly hidden: boolean
   readonly default?: readonly string[]
+}
+
+/**
+ * 宿主 `modelDirectories` 服务的懒取器（apply 时填上）。
+ *
+ * 开关落盘后宿主会重新发布清单，但浏览器里选择器读的是一份共享目录快照；
+ * 不失效它，用户要等到重开页面才看得到「整组消失」。服务缺席时静默跳过。
+ */
+let modelDirectoriesOf: (() => unknown) | undefined
+
+/** 让选择器那份共享目录快照失效重载（服务不可用时静默跳过）。 */
+function refreshPickerSnapshot(): void {
+  if (modelDirectoriesOf === undefined) return
+  refreshGlobalCatalogSnapshot(modelDirectoriesOf)
 }
 
 // --- 数据读取 ---
@@ -111,6 +128,7 @@ async function readModels(): Promise<ModelChecklistState> {
     models,
     selected,
     custom: res.custom === true,
+    hidden: res.hidden === true,
     default: Array.isArray(res.default)
       ? (res.default as unknown[]).filter((id): id is string => typeof id === 'string')
       : all,
@@ -125,6 +143,19 @@ async function saveSelection(ids: readonly string[]): Promise<void> {
   })
   // 宿主没存住就别装作存住了：勾选状态留在本地而宿主不知道，下次刷新就没了。
   if (!res.ok) throw new Error(`保存勾选失败（${res.status}）`)
+}
+
+/**
+ * 保存「在模型选择器里显示 Codex」：`false` = 落显式隐藏标记并让整组退出目录，
+ * `true` = 删掉落盘文件、回到默认全显。宿主会同时重新发布清单。
+ */
+async function saveVisibility(visible: boolean): Promise<void> {
+  const res = await fetch(CODEX_MODELS_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ visible }),
+  })
+  if (!res.ok) throw new Error(`保存显示开关失败（${res.status}）`)
 }
 
 /**
@@ -192,6 +223,9 @@ function checklistView(
   onRestoreDefault: () => void,
   onRefresh: () => void,
   busy: boolean,
+  onVisibleChange: (visible: boolean) => void,
+  visibleLabel: string,
+  hiddenLabel: string,
 ) {
   const selected = new Set(list.selected)
   const visible = filterModels(list.models, query)
@@ -208,6 +242,17 @@ function checklistView(
           刷新模型列表
         </button>
       </div>
+      {/* 总开关：关掉 = 整个 Codex 组从模型选择器里消失（宿主落显式隐藏标记）。 */}
+      <label style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
+        <input
+          type="checkbox"
+          data-codex-models-visible={true}
+          checked={!list.hidden}
+          disabled={busy}
+          onChange={(e: { target: { checked: boolean } }) => { onVisibleChange(e.target.checked) }}
+        />
+        <span>{visibleLabel}</span>
+      </label>
       <input
         type="search"
         data-codex-models-search={true}
@@ -219,9 +264,11 @@ function checklistView(
       <p data-codex-models-summary={true}>
         共 {list.models.length} 个模型，已选 {list.selected.length} 个
       </p>
-      {list.custom
-        ? <span data-codex-models-custom={true}>当前用的是你自己勾的。</span>
-        : <span data-codex-models-default={true}>当前用的是默认那一份。</span>}
+      {list.hidden
+        ? <span data-codex-models-hidden={true}>{hiddenLabel}</span>
+        : list.custom
+          ? <span data-codex-models-custom={true}>当前用的是你自己勾的。</span>
+          : <span data-codex-models-default={true}>当前用的是默认那一份。</span>}
       <div data-codex-models-list={true} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
         {visible.length === 0
           ? <p data-codex-models-empty={true}>没有匹配上的模型。</p>
@@ -231,7 +278,7 @@ function checklistView(
                 type="checkbox"
                 data-codex-model-check={model.id}
                 checked={selected.has(model.id)}
-                disabled={busy}
+                disabled={busy || list.hidden}
                 onChange={(e: { target: { checked: boolean } }) => { onToggle(model.id, e.target.checked) }}
               />
               <span data-codex-model-name="true">{model.name}</span>
@@ -248,7 +295,7 @@ function checklistView(
         <button
           type="button"
           data-codex-models-restore={true}
-          disabled={busy}
+          disabled={busy || list.hidden}
           onClick={onRestoreDefault}
         >
           恢复默认
@@ -258,8 +305,12 @@ function checklistView(
   )
 }
 
+/** 设置段从宿主拿到的运行时文案函数。 */
+type SettingsSectionProps = { t?: RuntimeT }
+
 /** 主组件。 */
-function CodexSettingsSection() {
+function CodexSettingsSection({ t }: SettingsSectionProps) {
+  const say = (key: ClientLocaleKey): string => (typeof t === 'function' ? t(key) : fallbackT(key))
   const [account, setAccount] = useState<CodexAccountState>({ signedIn: false })
   const [models, setModels] = useState<ModelChecklistState | undefined>(undefined)
   const [query, setQuery] = useState('')
@@ -352,6 +403,22 @@ function CodexSettingsSection() {
     })
   }, [])
 
+  // 关掉 = 宿主落显式隐藏标记并重新发布空清单；开 = 删掉落盘文件回到全显。
+  // 落盘成功后还要让选择器那份共享目录快照失效重载，否则界面要等重开页面才变。
+  const setVisible = useCallback(async (visible: boolean) => {
+    setBusy(true)
+    try {
+      await saveVisibility(visible)
+      setModels(await readModels())
+      refreshPickerSnapshot()
+    } catch {
+      // 没存住就回到宿主的真实状态，别把开关画反。
+      await reloadModels()
+    } finally {
+      setBusy(false)
+    }
+  }, [reloadModels])
+
   return (
     <div data-codex-settings="root" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {accountView(account, busy, () => { void login() }, () => { void checkAuth() })}
@@ -363,6 +430,9 @@ function CodexSettingsSection() {
         () => { restoreDefault() },
         () => { void refreshModels() },
         busy,
+        (visible: boolean) => { void setVisible(visible) },
+        say('modelChecklist.visible'),
+        say('modelChecklist.hidden'),
       )}
     </div>
   )
@@ -418,6 +488,12 @@ export function apply(ctx: unknown, _config: unknown, log?: Log): () => void {
   safeRegister('codex account section', () => {
     const slots = (ctx as { slots: unknown }).slots
     registerCodexAccountSection(slots as never, () => t('codex.section.label'), t)
+  }, say)
+
+  // 目录快照失效用的服务懒取器：apply 时只存取法，真用到时才读服务（缺席也不抛）。
+  safeRegister('model directory service', () => {
+    const host = ctx as { modelDirectories?: unknown }
+    modelDirectoriesOf = () => host.modelDirectories
   }, say)
 
   safeRegister('codex quota dock', () => registerQuotaDock(ctx as Parameters<typeof registerQuotaDock>[0]), say)
