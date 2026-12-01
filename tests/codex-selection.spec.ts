@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +14,8 @@ describe('codex model selection', () => {
 
   afterEach(() => {
     for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
+    // 勾选快照是模块级状态：每条用例都从「没设置过」重新开始，别让上一条的勾选漏进来。
+    vi.resetModules()
   })
 
   function home(): string {
@@ -61,9 +63,11 @@ describe('codex model selection', () => {
     }
   })
 
-  it('显式关掉整组：带隐藏标记的空名单 → 一个模型都不发布（整组从选择器消失）', async () => {
+  it('显式关掉整组：带隐藏标记的名单 → 一个模型都不发布（整组从选择器消失）', async () => {
     const { applySelection } = await import('../src/codex/selection.ts')
     expect(applySelection([{ id: 'a' }, { id: 'b' }], [], true)).toEqual([])
+    // 关掉只加标记、不动勾选：名单里还留着以前的勾选，但既然隐藏就一个都不发布。
+    expect(applySelection([{ id: 'a' }, { id: 'b' }], ['a'], true)).toEqual([])
   })
 
   it('关掉后落盘带隐藏标记，重开读回仍是隐藏', async () => {
@@ -84,6 +88,59 @@ describe('codex model selection', () => {
       await loadSelection()
       expect(currentHidden()).toBe(true)
       expect(currentSelection()).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+
+  it('关掉再打开：恢复关掉前那份自定义勾选，不是回到全显', async () => {
+    const dir = home()
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = dir
+    try {
+      const { saveSelection, hideSelection, showSelection, loadSelection, setCurrentSelection, currentHidden, currentSelection, applySelection } = await import('../src/codex/selection.ts')
+      await saveSelection(['a'])
+      await hideSelection()
+      // 关掉：只加标记，勾选原样留着。
+      expect(currentHidden()).toBe(true)
+      expect(currentSelection()).toEqual(['a'])
+      const hiddenRecord = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
+      expect(hiddenRecord).toEqual({ ids: ['a'], hidden: true })
+
+      // 模拟重启：读回来的既有隐藏标记，也有关掉前那份勾选。
+      setCurrentSelection(undefined)
+      await loadSelection()
+      expect(currentHidden()).toBe(true)
+      expect(currentSelection()).toEqual(['a'])
+
+      // 重新打开：去掉标记，勾选还是 ['a']，不是全显。
+      await showSelection()
+      expect(currentHidden()).toBe(false)
+      expect(currentSelection()).toEqual(['a'])
+      const shownRecord = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
+      expect(shownRecord).toEqual({ ids: ['a'] })
+      expect(applySelection([{ id: 'a' }, { id: 'b' }])).toEqual([{ id: 'a' }])
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+
+  it('从没勾过时关掉再打开：没有可恢复的勾选，回到全显（删文件）', async () => {
+    const dir = home()
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = dir
+    try {
+      const { hideSelection, showSelection, currentHidden, currentSelection, applySelection } = await import('../src/codex/selection.ts')
+      await hideSelection()
+      expect(currentHidden()).toBe(true)
+      expect(applySelection([{ id: 'a' }])).toEqual([])
+      await showSelection()
+      expect(currentHidden()).toBe(false)
+      expect(currentSelection()).toBeUndefined()
+      expect(applySelection([{ id: 'a' }])).toEqual([{ id: 'a' }])
+      expect(() => readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')).toThrow()
     } finally {
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous
