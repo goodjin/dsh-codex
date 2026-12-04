@@ -186,12 +186,14 @@ function render(
 // --- 视图结构 ---
 
 describe('codex 模型清单段（共享 UI 包）', () => {
-  it('根节点与标题沿用现状的 data-* 名字', () => {
+  it('根节点、标题与刷新按钮沿用现状的 data-* 名字', () => {
     const { view } = render(state())
     expect(byData(view, 'data-codex-models', 'root')).toBeDefined()
     expect(byData(view, 'data-codex-models-title')).toBeDefined()
     expect(text(byData(view, 'data-codex-models-title'))).toBe('模型')
-    expect(byData(view, 'data-codex-models-refresh')).toBeUndefined()
+    const refresh = byData(view, 'data-codex-models-refresh')
+    expect(refresh).toBeDefined()
+    expect(text(refresh)).toBe('刷新模型列表')
   })
 
   it('总开关、搜索框与汇总行沿用现状的 data-* 名字', () => {
@@ -242,6 +244,7 @@ describe('codex 模型清单段（共享 UI 包）', () => {
   it('勾选框的标记值是布尔 true（不是字符串 "true"）', () => {
     const { view } = render(state())
     expect(byData(view, 'data-codex-models-title')?.props['data-codex-models-title']).toBe(true)
+    expect(byData(view, 'data-codex-models-refresh')?.props['data-codex-models-refresh']).toBe(true)
     expect(byData(view, 'data-codex-model-name')?.props['data-codex-model-name']).toBe(true)
   })
 
@@ -330,6 +333,12 @@ describe('点击：勾选、刷新、恢复默认与总开关', () => {
     expect(handlers.onToggle).toHaveBeenCalledWith('gpt-5-codex', true)
   })
 
+  it('刷新按钮点击转给 onRefresh', () => {
+    const { view, handlers } = render(state())
+    click(view, 'data-codex-models-refresh')
+    expect(handlers.onRefresh).toHaveBeenCalledTimes(1)
+  })
+
   it('恢复默认按钮点击转给 onRestoreDefault', () => {
     const { view, handlers } = render(state())
     click(view, 'data-codex-models-restore')
@@ -348,6 +357,7 @@ describe('点击：勾选、刷新、恢复默认与总开关', () => {
 describe('busy 时的禁用', () => {
   it('刷新、搜索、勾选框、总开关与恢复默认全部禁用', () => {
     const { view } = render(state(), { busy: true })
+    expect(byData(view, 'data-codex-models-refresh')?.props['disabled']).toBe(true)
     expect(searchField(view).props['disabled']).toBe(true)
     expect(checkBox(view, 'gpt-5').props['disabled']).toBe(true)
     expect(toggleBox(view).props['disabled']).toBe(true)
@@ -356,6 +366,7 @@ describe('busy 时的禁用', () => {
 
   it('不 busy 时这些都能点', () => {
     const { view } = render(state())
+    expect(byData(view, 'data-codex-models-refresh')?.props['disabled']).toBe(false)
     expect(searchField(view).props['disabled']).toBe(false)
     expect(checkBox(view, 'gpt-5').props['disabled']).toBe(false)
     expect(toggleBox(view).props['disabled']).toBe(false)

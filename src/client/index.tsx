@@ -240,7 +240,7 @@ export function checklistView(
   onQueryChange: (v: string) => void,
   onToggle: (id: string, checked: boolean) => void,
   onRestoreDefault: () => void,
-  _onRefresh: () => void,
+  onRefresh: () => void,
   busy: boolean,
   onVisibleChange: (visible: boolean) => void,
   say: (key: ClientLocaleKey, params?: Record<string, string | number>) => string,
@@ -259,6 +259,8 @@ export function checklistView(
     <ModelListCardView
       title={say('modelChecklist.title')}
       titleLevel={4}
+      onRefresh={onRefresh}
+      refreshLabel="刷新模型列表"
       query={query}
       onQueryChange={onQueryChange}
       searchLabel={say('modelChecklist.search')}
