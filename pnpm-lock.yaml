@@ -45,6 +45,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.18.1
         version: 3.19.0
+      '@goodjin2/dsh-model-settings-ui':
+        specifier: link:../dsh-model-settings-ui
+        version: link:../dsh-model-settings-ui
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
