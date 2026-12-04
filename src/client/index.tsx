@@ -15,6 +15,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { SlotCore, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 import { useState, useEffect, useCallback } from 'react'
+import { ModelListCardView, namespacedAttrs } from '@goodjin2/dsh-model-settings-ui'
+import type { ModelRow } from '@goodjin2/dsh-model-settings-ui'
 
 import { CodexQuotaPills, registerQuotaDock } from './quota-pill.tsx'
 import { refreshGlobalCatalogSnapshot } from './catalog-refresh.ts'
@@ -215,7 +217,24 @@ function accountView(state: CodexAccountState, busy: boolean, onLogin?: () => vo
   )
 }
 
-function checklistView(
+/**
+ * 模型清单的 `data-*` 契约。
+ *
+ * 名字照现状保留（`data-codex-models-*` / `data-codex-model-*`），值由共享包按固定
+ * 语义填（标记类 = 布尔 true、行/勾选框 = 模型 id、root = 'root'）。
+ */
+const CODEX_MODEL_ATTRS = {
+  ...namespacedAttrs('codex'),
+  // 现状里勾选框与恢复默认按钮就叫这两个名字，显式写出来钉住（源码扫描测试按字面量认）。
+  check: 'data-codex-model-check',
+  restore: 'data-codex-models-restore',
+  // 现状里上下文窗口那一行叫 data-codex-model-context（不是共享包默认的 -meta）。
+  meta: 'data-codex-model-context',
+  // 现状只有一句「没有匹配上的模型」，清单空与搜不到共用同一个标记。
+  noMatch: 'data-codex-models-empty',
+}
+
+export function checklistView(
   list: ModelChecklistState,
   query: string,
   onQueryChange: (v: string) => void,
@@ -224,84 +243,61 @@ function checklistView(
   onRefresh: () => void,
   busy: boolean,
   onVisibleChange: (visible: boolean) => void,
-  visibleLabel: string,
-  hiddenLabel: string,
+  say: (key: ClientLocaleKey, params?: Record<string, string | number>) => string,
 ) {
-  const selected = new Set(list.selected)
   const visible = filterModels(list.models, query)
+  const rows: ModelRow[] = visible.map(model => ({
+    id: model.id,
+    name: model.name,
+    // 上下文窗口：现状渲染成「xxk」。
+    ...(model.contextWindow === undefined ? {} : { meta: `${(model.contextWindow / 1000).toFixed(0)}k` }),
+    // 整组隐藏时不许勾选（现状的 disabled={busy || list.hidden}）。
+    ...(list.hidden ? { disabled: true } : {}),
+  }))
+
   return (
-    <div data-codex-models="root" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
-        <h4 data-codex-models-title={true}>模型</h4>
-        <button
-          type="button"
-          data-codex-models-refresh={true}
-          disabled={busy}
-          onClick={onRefresh}
-        >
-          刷新模型列表
-        </button>
-      </div>
-      {/* 总开关：关掉 = 整个 Codex 组从模型选择器里消失（宿主落显式隐藏标记）。 */}
-      <label style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
-        <input
-          type="checkbox"
-          data-codex-models-visible={true}
-          checked={!list.hidden}
-          disabled={busy}
-          onChange={(e: { target: { checked: boolean } }) => { onVisibleChange(e.target.checked) }}
-        />
-        <span>{visibleLabel}</span>
-      </label>
-      <input
-        type="search"
-        data-codex-models-search={true}
-        value={query}
-        placeholder="搜模型名或 id"
-        disabled={busy}
-        onChange={(e: { target: { value: string } }) => { onQueryChange(e.target.value) }}
-      />
-      <p data-codex-models-summary={true}>
-        共 {list.models.length} 个模型，已选 {list.selected.length} 个
-      </p>
-      {list.hidden
-        ? <span data-codex-models-hidden={true}>{hiddenLabel}</span>
-        : list.custom
-          ? <span data-codex-models-custom={true}>当前用的是你自己勾的。</span>
-          : <span data-codex-models-default={true}>当前用的是默认那一份。</span>}
-      <div data-codex-models-list={true} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        {visible.length === 0
-          ? <p data-codex-models-empty={true}>没有匹配上的模型。</p>
-          : visible.map(model => (
-            <label key={model.id} data-codex-model-row={model.id} style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
-              <input
-                type="checkbox"
-                data-codex-model-check={model.id}
-                checked={selected.has(model.id)}
-                disabled={busy || list.hidden}
-                onChange={(e: { target: { checked: boolean } }) => { onToggle(model.id, e.target.checked) }}
-              />
-              <span data-codex-model-name="true">{model.name}</span>
-              <code data-codex-model-id="true">{model.id}</code>
-              {model.contextWindow !== undefined && (
-                <span data-codex-model-context={true} style={{ opacity: 0.6, fontSize: '11px' }}>
-                  {(model.contextWindow / 1000).toFixed(0)}k
-                </span>
-              )}
-            </label>
-          ))}
-      </div>
-      <div style={{ display: 'flex', gap: '8px' }}>
-        <button
-          type="button"
-          data-codex-models-restore={true}
-          disabled={busy || list.hidden}
-          onClick={onRestoreDefault}
-        >
-          恢复默认
-        </button>
-      </div>
-    </div>
+    <ModelListCardView
+      title={say('modelChecklist.title')}
+      titleLevel={4}
+      onRefresh={onRefresh}
+      refreshLabel="刷新模型列表"
+      query={query}
+      onQueryChange={onQueryChange}
+      searchLabel={say('modelChecklist.search')}
+      summaryText={say('modelChecklist.summary', { total: list.models.length, selected: list.selected.length })}
+      customText={list.hidden || !list.custom ? undefined : '当前用的是你自己勾的。'}
+      defaultText={list.hidden || list.custom ? undefined : '当前用的是默认那一份。'}
+      emptyText={say('modelChecklist.empty')}
+      noMatchText={say('modelChecklist.empty')}
+      models={rows}
+      selected={list.selected}
+      busy={busy}
+      onToggle={onToggle}
+      beforeList={(
+        <>
+          {/* 总开关：关掉 = 整个 Codex 组从模型选择器里消失（宿主落显式隐藏标记）。 */}
+          <label style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
+            <input
+              type="checkbox"
+              data-codex-models-visible={true}
+              checked={!list.hidden}
+              disabled={busy}
+              onChange={(e: { target: { checked: boolean } }) => { onVisibleChange(e.target.checked) }}
+            />
+            <span>{say('modelChecklist.visible')}</span>
+          </label>
+          {list.hidden ? <span data-codex-models-hidden={true}>{say('modelChecklist.hidden')}</span> : null}
+        </>
+      )}
+      extraFooterActions={[{
+        key: 'restore',
+        label: say('modelChecklist.restore'),
+        onClick: onRestoreDefault,
+        disabled: list.hidden,
+        attr: 'data-codex-models-restore',
+      }]}
+      attrs={CODEX_MODEL_ATTRS}
+    />
   )
 }
 
@@ -310,7 +306,8 @@ type SettingsSectionProps = { t?: RuntimeT }
 
 /** 主组件。 */
 function CodexSettingsSection({ t }: SettingsSectionProps) {
-  const say = (key: ClientLocaleKey): string => (typeof t === 'function' ? t(key) : fallbackT(key))
+  const say = (key: ClientLocaleKey, params?: Record<string, string | number>): string =>
+    (typeof t === 'function' ? t(key, params) : fallbackT(key, params))
   const [account, setAccount] = useState<CodexAccountState>({ signedIn: false })
   const [models, setModels] = useState<ModelChecklistState | undefined>(undefined)
   const [query, setQuery] = useState('')
@@ -431,8 +428,7 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
         () => { void refreshModels() },
         busy,
         (visible: boolean) => { void setVisible(visible) },
-        say('modelChecklist.visible'),
-        say('modelChecklist.hidden'),
+        say,
       )}
     </div>
   )
