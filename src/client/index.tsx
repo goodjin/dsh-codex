@@ -105,15 +105,38 @@ function refreshPickerSnapshot(): void {
 
 // --- 数据读取 ---
 
+/**
+ * 读一条宿主路由的 JSON 应答。
+ *
+ * 非 2xx 或空正文时直接给出可读的错误，而不是让 `r.json()` 抛
+ * 「Unexpected end of JSON input」：宿主拒绝请求时正文常常是空的，
+ * 那句解析错误对用户毫无信息。
+ * @param url - 路由路径。
+ * @returns 解析后的 JSON；读不出来时抛带状态码的错误。
+ */
+export async function readJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
+  const response = await fetch(url, init)
+  const text = await response.text()
+  if (!response.ok) throw new Error(`${url} 返回 ${response.status}${text === '' ? '' : `：${text.slice(0, 200)}`}`)
+  if (text.trim() === '') throw new Error(`${url} 返回了空正文`)
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed === 'object' && parsed !== null) return parsed as Record<string, unknown>
+  } catch {
+    // 落到下面同一条错误。
+  }
+  throw new Error(`${url} 的应答不是 JSON 对象：${text.slice(0, 200)}`)
+}
+
 async function readSession(): Promise<CodexAccountState> {
-  const res = await fetch(CODEX_SESSION_URL).then(r => r.json())
-  return { signedIn: res.signedIn === true }
+  const res = await readJson(CODEX_SESSION_URL)
+  return { signedIn: res['signedIn'] === true }
 }
 
 async function readModels(): Promise<ModelChecklistState> {
-  const res = await fetch(CODEX_MODELS_URL).then(r => r.json())
-  const models: ListedModel[] = Array.isArray(res.models)
-    ? res.models.map((m: Record<string, unknown>) => ({
+  const res = await readJson(CODEX_MODELS_URL)
+  const models: ListedModel[] = Array.isArray(res['models'])
+    ? res['models'].map((m: Record<string, unknown>) => ({
         id: String(m['id'] ?? ''),
         name: String(m['name'] ?? m['id'] ?? ''),
         ...(typeof m['description'] === 'string' ? { description: m['description'] } : {}),
@@ -123,16 +146,16 @@ async function readModels(): Promise<ModelChecklistState> {
     : []
   const all = models.map((m: ListedModel) => m.id)
   // 宿主说了算：勾了哪些、是不是用户自己改的、默认那一份是哪几个。
-  const selected = Array.isArray(res.selected)
-    ? (res.selected as unknown[]).filter((id): id is string => typeof id === 'string')
+  const selected = Array.isArray(res['selected'])
+    ? (res['selected'] as unknown[]).filter((id): id is string => typeof id === 'string')
     : all
   return {
     models,
     selected,
-    custom: res.custom === true,
-    hidden: res.hidden === true,
-    default: Array.isArray(res.default)
-      ? (res.default as unknown[]).filter((id): id is string => typeof id === 'string')
+    custom: res['custom'] === true,
+    hidden: res['hidden'] === true,
+    default: Array.isArray(res['default'])
+      ? (res['default'] as unknown[]).filter((id): id is string => typeof id === 'string')
       : all,
   }
 }
@@ -351,9 +374,9 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
   const login = useCallback(async () => {
     setBusy(true)
     try {
-      const res = await fetch(CODEX_LOGIN_URL, { method: 'POST' }).then(r => r.json())
-      if (res.ok && res.url) {
-        window.open(res.url, '_blank', 'noopener')
+      const res = await readJson(CODEX_LOGIN_URL, { method: 'POST' })
+      if (res['ok'] === true && typeof res['url'] === 'string') {
+        window.open(res['url'], '_blank', 'noopener')
         // Poll for login completion
         const poll = setInterval(async () => {
           try {
@@ -367,7 +390,7 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
         }, 2000)
         setTimeout(() => { clearInterval(poll); setBusy(false) }, 300_000)
       } else {
-        setAccount({ signedIn: false, reason: res.error ?? '登录启动失败' })
+        setAccount({ signedIn: false, reason: typeof res['error'] === 'string' ? res['error'] : '登录启动失败' })
         setBusy(false)
       }
     } catch (e) {
