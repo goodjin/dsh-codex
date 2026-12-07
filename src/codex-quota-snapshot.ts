@@ -19,6 +19,9 @@
 import {
   DEFAULT_QUOTA_INITIAL_DELAY_MS,
   DEFAULT_QUOTA_REFRESH_MS,
+  isTransientQuotaState,
+  quotaFilePath,
+  readQuotaSnapshots,
   startQuotaSnapshotRefresher,
   writeQuotaSnapshot,
 } from '@goodjin2/dsh-model-quota'
@@ -130,13 +133,17 @@ export function toQuotaSnapshot(raw: CodexQuotaFetchResult | null | undefined): 
       ...(balance === undefined ? {} : { balance }),
     }
   }
-  // ok:false：按错误文案归因四态。登录类 → no-credentials；明确的上游/网络错 → error。
+  // ok:false：按错误文案归因四态。登录类 → no-credentials；形状认不出 → no-data；其余 → error。
   const error = raw.error
   if (error === undefined) {
     return { provider: QUOTA_PROVIDER, source: QUOTA_SOURCE, state: 'no-data' }
   }
   if (error.includes('未登录') || error.includes('登录已过期') || error.includes('重新登录')) {
     return { provider: QUOTA_PROVIDER, source: QUOTA_SOURCE, state: 'no-credentials' }
+  }
+  // 「官方未返回可识别的额度数据」= 上游应答形状认不出（没有可判量），归 no-data 而非 error。
+  if (error.includes('官方未返回可识别的额度数据')) {
+    return { provider: QUOTA_PROVIDER, source: QUOTA_SOURCE, state: 'no-data' }
   }
   return { provider: QUOTA_PROVIDER, source: QUOTA_SOURCE, state: 'error' }
 }
@@ -145,11 +152,19 @@ export function toQuotaSnapshot(raw: CodexQuotaFetchResult | null | undefined): 
  * 把一份快照写进共享包。`home` 缺省走 `DSH_HOME`（本机 profile）。
  *
  * 永不 reject：调用点都是 fire-and-forget，写失败只返回结果对象。
+ *
+ * 直写路径（本函数）按共享包「瞬时态不覆盖上一次的好快照」规则保护：
+ * 本次是 no-data / error 时，磁盘上已有的快照原样保留；磁盘本来没有快照
+ * 时仍如实写一份（读不到 ≠ 零）。ok / no-credentials 稳定态照写。
  */
 export async function writeCodexQuotaSnapshot(
   fields: CodexQuotaSnapshotFields,
   options: { home?: string; now?: number } = {},
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (fields.state !== undefined && isTransientQuotaState(fields.state)) {
+    const previous = await readPreviousQuotaSnapshot({ home: options.home, slug: QUOTA_SLUG })
+    if (previous !== undefined) return { ok: true, path: previous.path }
+  }
   const result = await writeQuotaSnapshot({
     slug: QUOTA_SLUG,
     provider: fields.provider ?? QUOTA_PROVIDER,
@@ -163,6 +178,27 @@ export async function writeCodexQuotaSnapshot(
     ...(options.now === undefined ? {} : { now: options.now }),
   })
   return result.ok ? { ok: true, path: result.path } : { ok: false, error: result.error }
+}
+
+/**
+ * 直写前先看磁盘上有没有上一份快照：有就照旧留着（它的时间戳与内容原样
+ * 不动，读方按时间戳判新鲜），没有才落到下面的写盘。
+ *
+ * 用共享包的 `quotaFilePath` 拼路径，逐文件容错读（读不出视为「没有」）。
+ */
+async function readPreviousQuotaSnapshot(options: {
+  home?: string
+  slug: string
+}): Promise<{ path: string } | undefined> {
+  try {
+    const file = quotaFilePath({ slug: options.slug, ...(options.home === undefined ? {} : { home: options.home }) })
+    const { snapshots } = await readQuotaSnapshots({
+      ...(options.home === undefined ? {} : { home: options.home }),
+    })
+    return snapshots.size > 0 ? { path: file } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

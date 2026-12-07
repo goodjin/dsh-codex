@@ -123,6 +123,10 @@ describe('toQuotaSnapshot：四态归属', () => {
     expect(toQuotaSnapshot({ ok: false, stale: false, error: '官方额度读取失败（HTTP 500）' }).state).toBe('error')
   })
 
+  it('官方未返回可识别的额度数据 → no-data（形状认不出，非取数异常）', () => {
+    expect(toQuotaSnapshot({ ok: false, stale: false, error: '官方未返回可识别的额度数据' }).state).toBe('no-data')
+  })
+
   it('ok:false 无明确错误 → no-data', () => {
     expect(toQuotaSnapshot({ ok: false, stale: false }).state).toBe('no-data')
   })
@@ -167,6 +171,47 @@ describe('writeCodexQuotaSnapshot：落盘形状与失败不抛', () => {
     await writeCodexQuotaSnapshot(toQuotaSnapshot(null), { home })
     const { snapshots } = await readQuotaSnapshots({ home })
     expect(snapshots.get(QUOTA_PROVIDER)?.state).toBe('no-data')
+  })
+
+  it('瞬时态（error）不覆盖磁盘已有的 ok 快照', async () => {
+    const home = freshHome()
+    await writeCodexQuotaSnapshot(toQuotaSnapshot({
+      ok: true, stale: false,
+      snapshot: { quota: { primaryPercent: 30, primaryWindowMinutes: 5, primaryResetAt: 1_792_150_126 }, updatedAt: 0, source: 'official-usage' },
+    }), { home })
+    await writeCodexQuotaSnapshot({ provider: QUOTA_PROVIDER, source: 'dsh-codex', state: 'error' }, { home })
+    const { snapshots } = await readQuotaSnapshots({ home })
+    expect(snapshots.get(QUOTA_PROVIDER)?.state).toBe('ok')
+    expect(snapshots.get(QUOTA_PROVIDER)?.windows[0]?.remainingFraction).toBeCloseTo(0.7)
+  })
+
+  it('瞬时态（no-data）不覆盖磁盘已有的 ok 快照', async () => {
+    const home = freshHome()
+    await writeCodexQuotaSnapshot(toQuotaSnapshot({
+      ok: true, stale: false,
+      snapshot: { quota: { primaryPercent: 50, primaryWindowMinutes: 5, primaryResetAt: 1_792_150_126 }, updatedAt: 0, source: 'official-usage' },
+    }), { home })
+    await writeCodexQuotaSnapshot(toQuotaSnapshot(null), { home })
+    const { snapshots } = await readQuotaSnapshots({ home })
+    expect(snapshots.get(QUOTA_PROVIDER)?.state).toBe('ok')
+  })
+
+  it('磁盘无快照时瞬时态仍如实写一份（读不到 ≠ 零）', async () => {
+    const home = freshHome()
+    await writeCodexQuotaSnapshot({ provider: QUOTA_PROVIDER, source: 'dsh-codex', state: 'error' }, { home })
+    const { snapshots } = await readQuotaSnapshots({ home })
+    expect(snapshots.get(QUOTA_PROVIDER)?.state).toBe('error')
+  })
+
+  it('稳定态（no-credentials）照常覆盖', async () => {
+    const home = freshHome()
+    await writeCodexQuotaSnapshot(toQuotaSnapshot({
+      ok: true, stale: false,
+      snapshot: { quota: { primaryPercent: 30, primaryWindowMinutes: 5, primaryResetAt: 1_792_150_126 }, updatedAt: 0, source: 'official-usage' },
+    }), { home })
+    await writeCodexQuotaSnapshot({ provider: QUOTA_PROVIDER, source: 'dsh-codex', state: 'no-credentials' }, { home })
+    const { snapshots } = await readQuotaSnapshots({ home })
+    expect(snapshots.get(QUOTA_PROVIDER)?.state).toBe('no-credentials')
   })
 
   it('目录不可写时返回 {ok:false}，绝不抛出（fire-and-forget 安全）', async () => {

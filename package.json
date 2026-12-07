@@ -48,6 +48,7 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "tsdown.config.ts",
+    "tsdown.host.config.ts",
     "tsconfig.build.json"
   ],
   "scripts": {
