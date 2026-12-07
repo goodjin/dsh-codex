@@ -88,6 +88,9 @@ export function apply(ctx: RouteContext): void {
     }
   } }))
   // 5 分钟保温：卸载/停拍时由宿主调用 disposer，不会吊住进程。
+  // 宿主 ctx.effect 的语义是「立即执行 factory，返回值是函数才登记为清理函数」，
+  // 所以必须返回清理函数本体；写成 () => refresher.dispose() 会在装载当场就 dispose，
+  // 保温静默失效。
   const refresher = startCodexQuotaRefresher()
-  ctx.effect(() => refresher.dispose(), 'dsh-codex: snapshot refresher')
+  ctx.effect(() => () => refresher.dispose(), 'dsh-codex: snapshot refresher')
 }
