@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { loadCredential } from './auth.ts'
 import { buildHeaders, CODEX_USAGE_URL, parseQuotaHeaders, parseUsageQuota, type CodexQuota } from './endpoints.ts'
+import { startCodexQuotaRefresher, toQuotaSnapshot, writeCodexQuotaSnapshot } from '../codex-quota-snapshot.ts'
 
 export const name = 'acp-codex-quota'
 export const inject = ['webServer', 'connection']
@@ -66,7 +67,7 @@ export async function readQuota(): Promise<QuotaReply> {
   }
 }
 type RouteContext = {
-  effect: (fn: () => unknown) => unknown
+  effect: (fn: () => unknown, label?: string) => unknown
   webServer: { register: (route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => (() => void) | void }
   connection: { admit: (req: IncomingMessage) => { rejection: number } | { peer: unknown } }
 }
@@ -76,6 +77,9 @@ export function apply(ctx: RouteContext): void {
       const admission = ctx.connection.admit(req)
       if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('unauthorized'); return }
       const result = await readQuota()
+      // 每次取数都写一份共享额度快照（fire-and-forget；写盘失败只落告警，不影响应答）。
+      // 四态在 toQuotaSnapshot 里如实表达：读不到绝不写成「余量为零」。
+      void writeCodexQuotaSnapshot(toQuotaSnapshot(result))
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(result))
     } catch {
@@ -83,4 +87,7 @@ export function apply(ctx: RouteContext): void {
       res.end(JSON.stringify({ ok: false, stale: false, error: '额度服务暂不可用' }))
     }
   } }))
+  // 5 分钟保温：卸载/停拍时由宿主调用 disposer，不会吊住进程。
+  const refresher = startCodexQuotaRefresher()
+  ctx.effect(() => refresher.dispose(), 'dsh-codex: snapshot refresher')
 }

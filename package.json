@@ -54,7 +54,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "npm run build:host && npm run build:client",
-    "build:host": "tsc -p tsconfig.build.json",
+    "build:host": "tsdown -c tsdown.host.config.ts",
     "build:client": "tsc -p tsconfig.json && tsdown",
     "prepack": "npm run build",
     "check:build": "node scripts/check-build-output.mjs",
@@ -110,6 +110,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
+    "@goodjin2/dsh-model-quota": "link:../dsh-model-quota",
     "@goodjin2/dsh-model-settings-ui": "link:../dsh-model-settings-ui",
     "@deepseek-ai/dsh-client-ui-chat": "0.2.0-rc.2",
     "@deepseek-ai/dsh-client-ui-conversation": "0.2.0-rc.2",
