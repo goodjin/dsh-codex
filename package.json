@@ -29,7 +29,7 @@
     },
     "./codex-quota": {
       "types": "./src/codex/quota.ts",
-      "default": "./lib/host/codex/quota.js"
+      "default": "./lib/host/codex-quota.js"
     },
     "./codex-routes": {
       "types": "./src/codex-routes.ts",
