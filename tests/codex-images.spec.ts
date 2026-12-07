@@ -73,4 +73,20 @@ describe('resolveImageParts', () => {
     const plain = [{ role: 'user', content: 'hello' }]
     expect(await resolveImageParts(plain, {}, undefined)).toBe(plain)
   })
+
+  it('keeps toolCallId on tool results while resolving images', async () => {
+    const attachments = { async readImage() { return { data: PNG } } }
+    const history = [
+      { role: 'user', content: [{ type: 'image', attachment: imageRef }] },
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'call_abc', name: 'read', arguments: '{}' }] },
+      { role: 'tool', toolCallId: 'call_abc', content: 'ok' },
+    ]
+    const resolved = await resolveImageParts(history, { attachmentsOf: () => attachments }, undefined)
+    expect((resolved[2] as { toolCallId?: string }).toolCallId).toBe('call_abc')
+
+    const body = buildResponsesBody({ model: 'gpt-6.1-terra', messages: resolved })
+    const input = body.input as { type: string; call_id?: string }[]
+    expect(input[1]).toMatchObject({ type: 'function_call', call_id: 'call_abc' })
+    expect(input[2]).toMatchObject({ type: 'function_call_output', call_id: 'call_abc' })
+  })
 })

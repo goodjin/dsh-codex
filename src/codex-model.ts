@@ -130,7 +130,11 @@ export async function resolveImageParts(
         parts.push({ type: 'text', text: '[图片读取失败，已省略]' })
       }
     }
-    resolved.push({ role: message.role, content: parts })
+    // Keep every field: tool results carry `toolCallId`, which the Responses body
+    // needs for `function_call_output.call_id`. A bare `{ role, content }` here
+    // dropped it and the API rejected the whole turn with
+    // `Invalid 'input[N].call_id': empty string`.
+    resolved.push({ ...message, content: parts })
   }
   return resolved
 }
