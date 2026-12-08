@@ -19,8 +19,33 @@ export function buildResponsesBody(input: {
   // DSH history can carry tool names that don't (e.g. "外部输出 · terminal/output",
   // "Web search:"), which made a /responses request fail with a 400 once Codex was
   // the active model. Sanitize deterministically: a per-request name mapper is shared
-  // by the input tool-call replay and the tools array so replay and declaration agree.
-  const sanitizeName = createToolNameMapper()
+  // by the input tool-call replay and the tools array so replay and declaration agree,
+  // and it keeps a reverse table so the model row can restore original names on the
+  // Codex tool_call stream.
+  const nameMap = createToolNameMapper()
+  const sanitizeName = nameMap.sanitize
+  // call_ids of tool-call parts we had to skip (missing name/id). Their paired
+  // function_call_output must be dropped too, else we'd emit an orphan output with
+  // no matching call — Codex rejects that and it breaks request self-consistency.
+  const skippedCallIds = new Set<string>()
+  // Pre-reserve every already-legal name from both the tools array and the message
+  // history BEFORE any illegal name is mapped. This guarantees a legal name is never
+  // displaced by an illegal name that happens to clean onto it: the illegal side gets
+  // the sequence suffix, the legal name stays identity (see createToolNameMapper.reserve).
+  if (Array.isArray(input.tools)) {
+    for (const tool of input.tools) {
+      if (tool == null || typeof tool.name !== 'string') continue
+      nameMap.reserve(tool.name)
+    }
+  }
+  for (const message of input.messages) {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part?.type === 'tool-call' && typeof part.name === 'string') {
+        nameMap.reserve(part.name)
+      }
+    }
+  }
   const body: Record<string, unknown> = {
     model: input.model,
     stream: true,
@@ -32,6 +57,11 @@ export function buildResponsesBody(input: {
         if (m.role === 'tool') {
           const raw = m as Record<string, unknown>
           const toolCallId = raw['toolCallId'] ?? raw['tool_call_id']
+          // Drop outputs whose paired tool-call part was skipped above (malformed
+          // name/id), so we never send a function_call_output without its call.
+          if (typeof toolCallId === 'string' && skippedCallIds.has(toolCallId)) {
+            return []
+          }
           const output = typeof m.content === 'string'
             ? m.content
             : Array.isArray(m.content)
@@ -58,7 +88,14 @@ export function buildResponsesBody(input: {
               // function_call without a name; call_id pairing relies on part.id.
               const id = typeof part.id === 'string' ? part.id : ''
               const name = typeof part.name === 'string' ? part.name : ''
-              if (id === '' || name === '') return []
+              if (id === '' || name === '') {
+                // Remember this call_id so the paired tool message's output is
+                // dropped too (no orphan function_call_output). Only a string id
+                // can pair with a tool message; a missing name but valid id still
+                // gets skipped but its id can't match a toolCallId it doesn't have.
+                if (id !== '') skippedCallIds.add(id)
+                return []
+              }
               return [{ type: 'function_call', call_id: part.id, name: sanitizeName(part.name), arguments: part.arguments }]
             }
             if (part?.type === 'text') {
@@ -126,6 +163,16 @@ export function buildResponsesBody(input: {
   if (input.maxTokens !== undefined) {
     body.max_output_tokens = input.maxTokens
   }
+  // Expose the cleaned-name → original-name table for names that changed, so the
+  // model row can restore the host's original tool names when Codex echoes the
+  // cleaned name on its tool_call stream. Non-enumerable + symbol key: this never
+  // enters JSON.stringify(body) (the request payload) and is invisible to the
+  // Responses API / any generic body consumer; only the model row reads it.
+  if (nameMap.reverse.size > 0) {
+    Object.defineProperty(body, Symbol.for('codex.toolNameReverse'), {
+      value: nameMap.reverse, enumerable: false, configurable: true, writable: false,
+    })
+  }
   return body
 }
 
@@ -135,37 +182,69 @@ export function buildResponsesBody(input: {
  * The OpenAI Responses API requires function_call / tool names to match
  * ^[a-zA-Z0-9_-]{1,64}$. DSH history can carry names outside that (Chinese,
  * '·', '/', ':', spaces). This maps any such name to a legal one while keeping
- * the two invariants Codex needs for stateless replay:
+ * the invariants Codex needs for stateless replay:
  *  - the same raw name maps to the same legal name within this request;
- *  - replayed function_call names and tools[].name declarations stay identical.
+ *  - replayed function_call names and tools[].name declarations stay identical;
+ *  - already-legal names are reserved first, so an illegal name that would clean
+ *    onto a legal one is the one that gets a sequence suffix (_2, _3, ...),
+ *    never the legal name.
  *
- * The mapper carries a request-scoped cache so different raw names that clean to
- * the same string get a stable sequence suffix (_2, _3, ...) to stay unique.
+ * The mapper carries a request-scoped cache and a `reverse` table (cleaned name
+ * → original name) for names that actually changed, so the caller can undo the
+ * renaming when Codex echoes the cleaned name back on the tool_call stream.
  */
-function createToolNameMapper(): (name: string) => string {
+function createToolNameMapper(): {
+  sanitize: (rawName: string) => string
+  reserve: (rawName: string) => void
+  reverse: Map<string, string>
+} {
   const NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
   const cache = new Map<string, string>()
-  return (rawName: string): string => {
-    const cached = cache.get(rawName)
-    if (cached !== undefined) return cached
-    const cleaned = (() => {
-      if (NAME_PATTERN.test(rawName)) return rawName
-      let s = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
-      s = s.replace(/_+/g, '_')
-      s = s.replace(/^_+|_+$/g, '')
-      s = s.slice(0, 64)
-      s = s.replace(/^_+|_+$/g, '')
-      return s === '' ? 'external_call' : s
-    })()
-    let result = cleaned
+  const taken = new Set<string>()
+  const reverse = new Map<string, string>()
+
+  function take(result: string): string {
+    let final = result
     let n = 2
-    while ([...cache.values()].includes(result)) {
+    while (taken.has(final)) {
       const suffix = `_${n}`
-      result = cleaned.slice(0, 64 - suffix.length) + suffix
+      final = result.slice(0, 64 - suffix.length) + suffix
       n += 1
     }
-    cache.set(rawName, result)
-    return result
+    taken.add(final)
+    return final
+  }
+
+  return {
+    // Register an already-legal name as taken (identity), so later illegal
+    // names that would clean onto it must yield the sequence suffix instead.
+    reserve(rawName: string): void {
+      if (!NAME_PATTERN.test(rawName)) return
+      const cached = cache.get(rawName)
+      if (cached !== undefined) { taken.add(cached); return }
+      cache.set(rawName, rawName)
+      taken.add(rawName)
+    },
+    sanitize(rawName: string): string {
+      const cached = cache.get(rawName)
+      if (cached !== undefined) return cached
+      const cleaned = (() => {
+        if (NAME_PATTERN.test(rawName)) return rawName
+        let s = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
+        s = s.replace(/_+/g, '_')
+        s = s.replace(/^_+|_+$/g, '')
+        s = s.slice(0, 64)
+        s = s.replace(/^_+|_+$/g, '')
+        return s === '' ? 'external_call' : s
+      })()
+      // A legal raw name is identity-mapped and reserved; never renumbered.
+      const result = NAME_PATTERN.test(rawName) ? cleaned : take(cleaned)
+      cache.set(rawName, result)
+      taken.add(result)
+      if (result !== rawName) reverse.set(result, rawName)
+      return result
+    },
+    reverse,
   }
 }
 

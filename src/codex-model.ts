@@ -223,6 +223,11 @@ async function* streamCodex(
   const reader = bodyStream.getReader()
   const secrets = [credential.accessToken, credential.refreshToken, credential.accountId].filter((value): value is string => typeof value === 'string')
   const requestId = res.headers.get('x-request-id') ?? res.headers.get('openai-request-id')
+  // buildResponsesBody sanitized illegal tool names and attached a cleaned→original
+  // table under this symbol; restore the host's original names on the way back so a
+  // tool the model calls under a sanitized/aliased name still resolves to a registered
+  // tool. Symbol key keeps it out of the serialized request payload.
+  const toolNameReverse = (body as Record<symbol, unknown>)[Symbol.for('codex.toolNameReverse')] as Map<string, string> | undefined
   let readFailed = false
   let nextIndex = 0
   let sawToolCall = false
@@ -244,7 +249,7 @@ async function* streamCodex(
   }
 
   try {
-    for await (const event of parseResponsesStream(toAsyncIterable())) {
+    for await (const event of parseResponsesStream(toAsyncIterable(), toolNameReverse)) {
       switch (event.type) {
         case 'text':
         case 'reasoning': {
