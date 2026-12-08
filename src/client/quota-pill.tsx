@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { QuotaReply } from '../codex/quota.ts'
+import { CODEX_PROVIDER_ID } from './provider-id.ts'
 
 type QuotaLabel = { label: string; title: string; percent?: number; shortWindow?: boolean }
 
@@ -72,7 +73,7 @@ type Directory = { current?: { provider?: string } }
 type Hook = <T>(selector: (snapshot: Directory) => T) => T
 export function CodexQuotaDock({ useCodexQuotaDirectory }: { useCodexQuotaDirectory?: Hook }) {
   const provider = useCodexQuotaDirectory?.(value => value.current?.provider)
-  return <CodexQuotaPills active={provider === 'acp:acp-codex-global'} />
+  return <CodexQuotaPills active={provider === CODEX_PROVIDER_ID} />
 }
 export function registerQuotaDock(ctx: { slots: { inject(name: string, fn: () => unknown): unknown; register(options: unknown, component: unknown): unknown }; modelDirectories?: { directoryFor(id: string): { store: unknown } } }): void {
   ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({

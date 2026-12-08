@@ -16,9 +16,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { SlotCore, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 import { useState, useEffect, useCallback } from 'react'
 import { ModelListCardView, namespacedAttrs } from '@goodjin2/dsh-model-settings-ui'
-import type { ModelRow } from '@goodjin2/dsh-model-settings-ui'
+import type { ModelRow, ModelRowLevel, ModelLevelPickerProps } from '@goodjin2/dsh-model-settings-ui'
+import { useModelLevels } from '@goodjin2/dsh-model-settings-ui'
 
 import { CodexQuotaPills, registerQuotaDock } from './quota-pill.tsx'
+import { CODEX_PROVIDER_ID } from './provider-id.ts'
 import { refreshGlobalCatalogSnapshot } from './catalog-refresh.ts'
 import { NAMESPACE, fallbackT, zh, en, type ClientLocaleKey } from './locales.ts'
 
@@ -267,6 +269,8 @@ export function checklistView(
   busy: boolean,
   onVisibleChange: (visible: boolean) => void,
   say: (key: ClientLocaleKey, params?: Record<string, string | number>) => string,
+  levelPicker?: ModelLevelPickerProps,
+  rowLevel?: (modelId: string) => ModelRowLevel,
 ) {
   const visible = filterModels(list.models, query)
   const rows: ModelRow[] = visible.map(model => ({
@@ -276,6 +280,8 @@ export function checklistView(
     ...(model.contextWindow === undefined ? {} : { meta: `${(model.contextWindow / 1000).toFixed(0)}k` }),
     // 整组隐藏时不许勾选（现状的 disabled={busy || list.hidden}）。
     ...(list.hidden ? { disabled: true } : {}),
+    // 能力级别：调用方给了 levelPicker 才挂；行 id 与模型声明 id 逐字一致。
+    ...(levelPicker === undefined || rowLevel === undefined ? {} : { level: rowLevel(model.id) }),
   }))
 
   return (
@@ -296,6 +302,7 @@ export function checklistView(
       selected={list.selected}
       busy={busy}
       onToggle={onToggle}
+      {...(levelPicker === undefined ? {} : { levelPicker })}
       beforeList={(
         <>
           {/* 总开关：关掉 = 整个 Codex 组从模型选择器里消失（宿主落显式隐藏标记）。 */}
@@ -335,6 +342,8 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
   const [models, setModels] = useState<ModelChecklistState | undefined>(undefined)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
+  // 能力级别：router 未就绪时 picker 为 undefined → 行不画下拉、界面零变化。
+  const levels = useModelLevels({ provider: CODEX_PROVIDER_ID })
 
   const checkAuth = useCallback(async () => {
     setBusy(true)
@@ -362,6 +371,8 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
     try {
       await requestRefresh()
       setModels(await readModels())
+      // 刷新模型列表成功后顺手重拉一次能力级别快照（跨页面一致性靠重拉取）。
+      levels.refresh()
     } catch {
       // 刷不动就还是原来那份，别把清单清空。
     } finally {
@@ -452,6 +463,8 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
         busy,
         (visible: boolean) => { void setVisible(visible) },
         say,
+        levels.picker,
+        (modelId: string) => levels.row(CODEX_PROVIDER_ID, modelId),
       )}
     </div>
   )
