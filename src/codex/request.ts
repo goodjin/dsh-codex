@@ -15,6 +15,12 @@ export function buildResponsesBody(input: {
   reasoningEffort?: string
   maxTokens?: number
 }): Record<string, unknown> {
+  // OpenAI Responses requires function_call.name to match ^[a-zA-Z0-9_-]{1,64}$.
+  // DSH history can carry tool names that don't (e.g. "外部输出 · terminal/output",
+  // "Web search:"), which made a /responses request fail with a 400 once Codex was
+  // the active model. Sanitize deterministically: a per-request name mapper is shared
+  // by the input tool-call replay and the tools array so replay and declaration agree.
+  const sanitizeName = createToolNameMapper()
   const body: Record<string, unknown> = {
     model: input.model,
     stream: true,
@@ -48,7 +54,12 @@ export function buildResponsesBody(input: {
         if (m.role === 'assistant' && Array.isArray(m.content) && m.content.some(p => p?.type === 'tool-call')) {
           return m.content.flatMap((part): Record<string, unknown>[] => {
             if (part?.type === 'tool-call') {
-              return [{ type: 'function_call', call_id: part.id, name: part.name, arguments: part.arguments }]
+              // Skip malformed parts (missing id or name) so we never emit a
+              // function_call without a name; call_id pairing relies on part.id.
+              const id = typeof part.id === 'string' ? part.id : ''
+              const name = typeof part.name === 'string' ? part.name : ''
+              if (id === '' || name === '') return []
+              return [{ type: 'function_call', call_id: part.id, name: sanitizeName(part.name), arguments: part.arguments }]
             }
             if (part?.type === 'text') {
               return [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: part.text }] }]
@@ -109,13 +120,53 @@ export function buildResponsesBody(input: {
         const params = normalizeSchema(t.parameters, t.name)
         // DSH tools include optional fields and open objects. Responses otherwise
         // attempts strict normalization, which changes/rejects these schemas.
-        return { type: 'function', name: t.name, description: t.description, parameters: params, strict: false }
+        return { type: 'function', name: sanitizeName(t.name), description: t.description, parameters: params, strict: false }
       })
   }
   if (input.maxTokens !== undefined) {
     body.max_output_tokens = input.maxTokens
   }
   return body
+}
+
+/**
+ * Build a deterministic function-name sanitizer for one /responses request.
+ *
+ * The OpenAI Responses API requires function_call / tool names to match
+ * ^[a-zA-Z0-9_-]{1,64}$. DSH history can carry names outside that (Chinese,
+ * '·', '/', ':', spaces). This maps any such name to a legal one while keeping
+ * the two invariants Codex needs for stateless replay:
+ *  - the same raw name maps to the same legal name within this request;
+ *  - replayed function_call names and tools[].name declarations stay identical.
+ *
+ * The mapper carries a request-scoped cache so different raw names that clean to
+ * the same string get a stable sequence suffix (_2, _3, ...) to stay unique.
+ */
+function createToolNameMapper(): (name: string) => string {
+  const NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
+  const cache = new Map<string, string>()
+  return (rawName: string): string => {
+    const cached = cache.get(rawName)
+    if (cached !== undefined) return cached
+    const cleaned = (() => {
+      if (NAME_PATTERN.test(rawName)) return rawName
+      let s = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
+      s = s.replace(/_+/g, '_')
+      s = s.replace(/^_+|_+$/g, '')
+      s = s.slice(0, 64)
+      s = s.replace(/^_+|_+$/g, '')
+      return s === '' ? 'external_call' : s
+    })()
+    let result = cleaned
+    let n = 2
+    while ([...cache.values()].includes(result)) {
+      const suffix = `_${n}`
+      result = cleaned.slice(0, 64 - suffix.length) + suffix
+      n += 1
+    }
+    cache.set(rawName, result)
+    return result
+  }
 }
 
 /**
