@@ -24,6 +24,15 @@ export function buildResponsesBody(input: {
   // Codex tool_call stream.
   const nameMap = createToolNameMapper()
   const sanitizeName = nameMap.sanitize
+  // call_id has its own constraint, separate from tool name. DSH history carries
+  // call_ids longer than the Responses limit or with characters outside [a-zA-Z0-9_-]
+  // (e.g. 38-char ids containing '|', 43-49-char ids, 84-char ids), which made a
+  // /responses request fail with a 400 "Invalid 'input[N].call_id': string too long"
+  // once replay reached those items. Map illegal call_ids to short legal ones
+  // (call_<n>), bijectively and per-request, so function_call and function_call_output
+  // stay paired. The model's fresh tool_call ids are model-generated and legal, so
+  // they need no remap and no reverse table.
+  const callIdMap = createCallIdMapper()
   // Two call_id sets, both collected from a single pre-scan of assistant tool-call
   // parts, so the output-filtering rule below is order-independent:
   //  - retainedCallIds: call_ids that DO have a complete part (string id+name) and
@@ -98,7 +107,7 @@ export function buildResponsesBody(input: {
               : String(m.content ?? '')
           return [{
             type: 'function_call_output' as const,
-            call_id: typeof toolCallId === 'string' ? toolCallId : '',
+            call_id: typeof toolCallId === 'string' ? callIdMap.sanitize(toolCallId) : '',
             output,
           }]
         }
@@ -116,7 +125,7 @@ export function buildResponsesBody(input: {
                 // part with the same id elsewhere still emits the call and keeps its output.
                 return []
               }
-              return [{ type: 'function_call', call_id: part.id, name: sanitizeName(part.name), arguments: part.arguments }]
+              return [{ type: 'function_call', call_id: callIdMap.sanitize(part.id), name: sanitizeName(part.name), arguments: part.arguments }]
             }
             if (part?.type === 'text') {
               return [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: part.text }] }]
@@ -265,6 +274,49 @@ function createToolNameMapper(): {
       return result
     },
     reverse,
+  }
+}
+
+/**
+ * Build a deterministic function-call-id sanitizer for one /responses request.
+ *
+ * The OpenAI Responses API requires function_call.call_id / function_call_output.call_id
+ * to match ^[a-zA-Z0-9_-]{1,40}$. (The OpenAPI documents maxLength: 64 on the output
+ * param; the runtime enforces the tighter 40 — confirmed by live 400s: 36-char UUIDs
+ * pass, 38-char ids containing '|' and 43-84-char ids are rejected.) DSH history can
+ * carry call_ids outside that (too long, or containing '|'), which made a /responses
+ * request fail with a 400 "Invalid 'input[N].call_id': string too long" once replay
+ * reached those items. This maps any illegal call_id to a short legal one (call_<n>),
+ * bijectively and per-request, so function_call and function_call_output for the same
+ * original call_id stay paired. Legal call_ids are reserved first and pass through
+ * unchanged. The model's fresh tool_call ids are model-generated and legal, so they
+ * pass through here without a reverse table (store:false → the request is self-contained;
+ * call_id is only an in-request pairing key).
+ */
+function createCallIdMapper(): { sanitize: (rawCallId: string) => string } {
+  const CALL_ID_PATTERN = /^[a-zA-Z0-9_-]{1,40}$/
+  const cache = new Map<string, string>()
+  let nextSerial = 1
+  return {
+    sanitize(rawCallId: string): string {
+      const cached = cache.get(rawCallId)
+      if (cached !== undefined) return cached
+      let result: string
+      if (CALL_ID_PATTERN.test(rawCallId)) {
+        // Already-legal id (covers 36-char UUIDs and '|'-free ids within 40 chars):
+        // identity, never renumbered.
+        result = rawCallId
+      } else {
+        // Illegal id (too long or contains a disallowed char like '|'): replace with
+        // a fresh short legal id. Serial is monotonic per request, so distinct illegal
+        // ids get distinct replacements (bijective); the same illegal id is cached, so
+        // repeated occurrences map identically.
+        result = `call_${nextSerial}`
+        nextSerial += 1
+      }
+      cache.set(rawCallId, result)
+      return result
+    },
   }
 }
 
