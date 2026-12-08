@@ -373,3 +373,48 @@ describe('busy 时的禁用', () => {
     expect(byData(view, 'data-codex-models-restore')?.props['disabled']).toBe(false)
   })
 })
+
+// --- 能力级别下拉（分工 C：levelPicker + 行 level） ---
+
+describe('codex 模型清单段的能力级别下拉', () => {
+  // 按行 id 给级别（与清单 fixture 的模型 id 逐字对应）。
+  const rowLevel = (id: string) => ({
+    value: id === 'gpt-5' ? 'high' : id === 'gpt-5-codex' ? 'medium' : 'low',
+    source: id === 'gpt-5' ? 'explicit' : id === 'gpt-5-codex' ? 'preset' : 'default',
+  }) as never
+
+  const picker = { onChange: () => undefined } as never
+
+  function viewWithLevels() {
+    return checklistView(
+      state(), '', () => undefined, () => undefined, () => undefined, () => undefined,
+      false, () => undefined, say, picker, rowLevel,
+    )
+  }
+
+  it('传了 levelPicker 与行 level：每行画下拉，aria-label 带模型名', () => {
+    const view = viewWithLevels()
+    const labels = elements(view)
+      .filter(element => typeof element.props['aria-label'] === 'string'
+        && (element.props['aria-label'] as string).startsWith('能力级别'))
+      .map(element => element.props['aria-label'])
+    expect(labels).toEqual(['能力级别（GPT-5）', '能力级别（GPT-5 Codex）', '能力级别（o4 mini）'])
+  })
+
+  it('行 id 与模型声明 id 逐字一致（行数据 id 就是模型 id）', () => {
+    const view = viewWithLevels()
+    const ids = elements(view)
+      .filter(element => typeof element.props['data-codex-model-row'] === 'string')
+      .map(element => element.props['data-codex-model-row'])
+    // fixture 声明 id：gpt-5 / gpt-5-codex / o4-mini（src/codex/catalog.ts 静态清单同款）。
+    expect(ids).toEqual(['gpt-5', 'gpt-5-codex', 'o4-mini'])
+  })
+
+  it('router 未就绪（picker 为 undefined）：不画下拉，界面零变化', () => {
+    const view = checklistView(
+      state(), '', () => undefined, () => undefined, () => undefined, () => undefined,
+      false, () => undefined, say, undefined, rowLevel,
+    )
+    expect(elements(view).filter(element => element.type === 'select')).toHaveLength(0)
+  })
+})
