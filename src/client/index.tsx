@@ -271,6 +271,8 @@ export function checklistView(
   say: (key: ClientLocaleKey, params?: Record<string, string | number>) => string,
   levelPicker?: ModelLevelPickerProps,
   rowLevel?: (modelId: string) => ModelRowLevel,
+  /** 批量动作（全选 / 反选）：给了才画，缺省时元素树与改造前逐字相同。 */
+  batch?: { readonly onSelectAll: () => void; readonly onInvert: () => void },
 ) {
   const visible = filterModels(list.models, query)
   const rows: ModelRow[] = visible.map(model => ({
@@ -319,6 +321,28 @@ export function checklistView(
           {list.hidden ? <span data-codex-models-hidden={true}>{say('modelChecklist.hidden')}</span> : null}
         </>
       )}
+      /* 批量动作：全选 / 反选画在清单上方的工具栏里，排在「恢复默认」之前。
+         走 extraToolbarActions 而不是 onSelectAll：这样每颗按钮都带自己的 data-* 名字
+         （设置页脚本与测试按名字找），禁用条件也由本仓按「勾空会被宿主退回」来定。 */
+      extraToolbarActions={batch === undefined
+        ? []
+        : [
+            {
+              key: 'select-all',
+              label: say('modelChecklist.selectAll'),
+              onClick: batch.onSelectAll,
+              disabled: list.hidden || list.models.length === 0,
+              attr: 'data-codex-models-select-all',
+            },
+            {
+              key: 'invert',
+              label: say('modelChecklist.invert'),
+              onClick: batch.onInvert,
+              // 一个都没取消勾选时反选会把清单勾空——Codex 组挂零个模型会被宿主退回，所以这里禁用。
+              disabled: list.hidden || list.models.length === 0 || list.selected.length >= list.models.length,
+              attr: 'data-codex-models-invert',
+            },
+          ]}
       extraFooterActions={[{
         key: 'restore',
         label: say('modelChecklist.restore'),
@@ -434,6 +458,29 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
     })
   }, [])
 
+  // 全选：清单里全部勾上（落自定义勾选，与逐条勾等价）。
+  const selectAll = useCallback(() => {
+    setModels(prev => {
+      if (prev === undefined) return prev
+      const all = prev.models.map(model => model.id)
+      if (all.length === 0) return prev
+      void saveSelection(all).catch(() => undefined)
+      return { ...prev, selected: all, custom: true }
+    })
+  }, [])
+
+  // 反选：没勾的勾上、勾上的去掉。结果为空就不落地——零个模型会被宿主退回。
+  const invertSelection = useCallback(() => {
+    setModels(prev => {
+      if (prev === undefined) return prev
+      const current = new Set(prev.selected)
+      const next = prev.models.map(model => model.id).filter(id => !current.has(id))
+      if (next.length === 0) return prev
+      void saveSelection(next).catch(() => undefined)
+      return { ...prev, selected: next, custom: true }
+    })
+  }, [])
+
   // 关掉 = 宿主落显式隐藏标记并重新发布空清单；开 = 删掉落盘文件回到全显。
   // 落盘成功后还要让选择器那份共享目录快照失效重载，否则界面要等重开页面才变。
   const setVisible = useCallback(async (visible: boolean) => {
@@ -465,6 +512,7 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
         say,
         levels.picker,
         (modelId: string) => levels.row(CODEX_PROVIDER_ID, modelId),
+        { onSelectAll: selectAll, onInvert: invertSelection },
       )}
     </div>
   )
