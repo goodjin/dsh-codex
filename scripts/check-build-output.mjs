@@ -6,11 +6,9 @@
  * 这个检查在 CI 与本地门禁里把「产物过期」变成红灯，而不是让用户装到一个
  * 与源码不符的版本。
  *
- * 宿主半边（lib/host/*.js）现在由 tsdown 打成自包含 bundle（见
- * tsdown.host.config.ts）：`@goodjin2/dsh-model-quota` 作为 devDependency 应被
- * 内联进产物，而不是以 import 语句原样留在产物里——否则安装后 node_modules
- * 里没有这个包，装载会失败。这里把「内联检查」也纳入门禁：
- * 每个宿主产物必须能搜到共享包的实现标记，且不残留对该包的 import 语句。
+ * 宿主入口一起构建，共享运行时放在包内 shared 文件中。
+ * 共享额度包仍须内联在产物图内，不能成为安装后的外部依赖；
+ * publishers 必须只有一份，并由 entry 与 routes 共同引用。
  */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -44,7 +42,7 @@ const published = listFiles(join(root, 'lib/host')).filter(file => file.endsWith
 const rebuilt = listFiles(temp).filter(file => file.endsWith('.js'))
 const problems = []
 
-// 共享额度包被内联进每个宿主产物的实现标记（来自 dsh-model-quota/lib）。
+// 共享额度包被内联进宿主产物图的实现标记（来自 dsh-model-quota/lib）。
 const INLINE_MARKERS = ['QUOTA_SCHEMA_VERSION', 'normalizeSnapshot', 'startQuotaSnapshotRefresher']
 // 该包作为 devDependency 应被内联，而非以 import 语句原样留在产物里。
 const PACKAGE_REF = /from\s+['"]@goodjin2\/dsh-model-quota['"]/
@@ -61,16 +59,26 @@ for (const name of publishedByName.keys()) {
   if (!rebuiltByName.has(name)) problems.push(`多余产物：lib/host/${name}`)
 }
 
-// 内联检查：宿主产物里能搜到共享包实现，且不残留对它的 import 语句。
-// 只有真正引用了共享包的宿主入口（如 codex-quota）才需要内联标记；
-// entry / codex-routes 不 import 它，跳过标记检查但仍要禁 import 残留。
+// 多入口共享实现：禁止依赖泄漏，并检查额度包确实进入产物图。
+const bodies = published.map(file => readFileSync(file, 'utf8'))
 for (const file of published) {
-  const name = relative(join(root, 'lib/host'), file)
+  if (PACKAGE_REF.test(readFileSync(file, 'utf8'))) {
+    problems.push(`未内联的共享包 import：lib/host/${relative(join(root, 'lib/host'), file)}`)
+  }
+}
+for (const marker of INLINE_MARKERS) {
+  if (!bodies.some(body => body.includes(marker))) problems.push(`缺少共享额度实现：${marker}`)
+}
+const publisherCopies = bodies.flatMap(body => [...body.matchAll(/(?:const|let|var) publishers\s*=/g)])
+if (publisherCopies.length !== 1) problems.push(`publishers 应只有一份，实际 ${publisherCopies.length} 份`)
+for (const name of ['entry.js', 'codex-routes.js']) {
+  const file = publishedByName.get(name)
+  if (file === undefined) continue
   const body = readFileSync(file, 'utf8')
-  if (PACKAGE_REF.test(body)) problems.push(`未内联的共享包 import：lib/host/${name}`)
-  if (INLINE_MARKERS.some(marker => body.includes(marker))) continue
-  // 该文件本应内联共享包实现却没搜到标记——只有 import 了它才算异常。
-  if (PACKAGE_REF.test(body)) problems.push(`缺少共享包实现（内联失败？）：lib/host/${name}`)
+  if (!/import .*refreshCodexModels.* from "\.\/shared\/codex-model\.js"/.test(body)
+      || /(?:const|let|var) publishers\s*=/.test(body)) {
+    problems.push(`${name} 未引用共享 publishers 产物`)
+  }
 }
 
 const client = join(root, 'lib/client.js')

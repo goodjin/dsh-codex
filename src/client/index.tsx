@@ -189,13 +189,15 @@ async function saveVisibility(visible: boolean): Promise<void> {
  * 让宿主重读模型目录并重新发布——Codex CLI 随时会改写那份缓存，
  * 清单变了要能当场刷到选择器里，不用等宿主重启。
  */
-async function requestRefresh(): Promise<void> {
-  const res = await fetch(CODEX_MODELS_URL, {
+export async function requestRefresh(): Promise<void> {
+  const res = await readJson(CODEX_MODELS_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: 'refresh' }),
   })
-  if (!res.ok) throw new Error(`刷新模型列表失败（${res.status}）`)
+  if (res['ok'] !== true) {
+    throw new Error(typeof res['error'] === 'string' ? res['error'] : '刷新模型列表失败')
+  }
 }
 
 // --- 视图 ---
@@ -394,11 +396,13 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
     setBusy(true)
     try {
       await requestRefresh()
+      refreshPickerSnapshot()
       setModels(await readModels())
       // 刷新模型列表成功后顺手重拉一次能力级别快照（跨页面一致性靠重拉取）。
       levels.refresh()
-    } catch {
-      // 刷不动就还是原来那份，别把清单清空。
+    } catch (error) {
+      // 刷不动就还是原来那份，但必须留下可查的失败原因。
+      console.error('[codex] 刷新模型列表失败', error)
     } finally {
       setBusy(false)
     }
