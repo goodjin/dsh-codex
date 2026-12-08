@@ -21,11 +21,18 @@ export type ResponsesEvent =
  * and yields ResponsesEvent objects. Buffers function_call_arguments per
  * item_id and emits tool_call events on response.output_item.done.
  *
+ * `toolNameReverse` restores the host's original tool names: when a tool name
+ * had to be sanitized to satisfy the Responses API name pattern, the request
+ * carried a cleaned→original table; Codex echoes the cleaned name back, so we
+ * invert it here before the name reaches the host. Names absent from the map
+ * pass through unchanged (legal names are never renamed).
+ *
  * Throws CodexStreamError if the stream ends without a completed/finish event
  * and no finish_reason was salvaged from any frame.
  */
 export async function* parseResponsesStream(
   source: AsyncIterable<string | Uint8Array>,
+  toolNameReverse?: ReadonlyMap<string, string>,
 ): AsyncGenerator<ResponsesEvent> {
   let buffer = ''
   let sawFinish = false
@@ -72,10 +79,12 @@ export async function* parseResponsesStream(
         const item = parsed.item as Record<string, unknown> | undefined
         if (item?.type === 'function_call') {
           const itemId = (item.item_id as string) ?? (item.id as string) ?? ''
-          const name = (item.name as string) ?? ''
+          const rawName = (item.name as string) ?? ''
           const buffered = toolArgs.get(itemId)
           const args = (item.arguments as string) ?? buffered?.args ?? ''
           const callId = (item.call_id as string) ?? itemId
+          // Restore the host's original tool name when the request sanitized one.
+          const name = toolNameReverse?.get(rawName) ?? rawName
           yield { type: 'tool_call', id: callId, name, arguments: args }
           toolArgs.delete(itemId)
         }
