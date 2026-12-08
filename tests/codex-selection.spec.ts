@@ -35,10 +35,11 @@ describe('codex model selection', () => {
     expect(applySelection([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ['a', 'c'])).toEqual([{ id: 'a' }, { id: 'c' }])
   })
 
-  it('一个都没勾 = 当作没勾过，清单照旧', async () => {
-    // 一条模型行挂零个模型会把当前型号踢出目录：强度轴消失、宿主报错。
+  it('一个都没勾 = 主动收起本组：空名单返回空清单（不再折回全显）', async () => {
+    // 用户拍定：存储里的空数组唯一语义 = 收起，路由随注册句柄 replace([]) 撤空，
+    // 选择器里也不再有本组。旧「空=全显」的折回不再成立（旧空名单升级后就是收起）。
     const { applySelection } = await import('../src/codex/selection.ts')
-    expect(applySelection([{ id: 'a' }], [])).toEqual([{ id: 'a' }])
+    expect(applySelection([{ id: 'a' }], [])).toEqual([])
   })
 
   it('保存后落盘到 DSH_HOME/codex/selection.json，读回来一样', async () => {
@@ -78,7 +79,7 @@ describe('codex model selection', () => {
       const { hideSelection, loadSelection, setCurrentSelection, currentHidden, currentSelection } = await import('../src/codex/selection.ts')
       await hideSelection()
       const written = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
-      // 空的名单本身不足以表达「隐藏」——必须同时有标记，否则会被当成「没勾过」全显。
+      // 空的名单本身只表达「收起」（撤空本组路由），要表达「整组隐藏」必须同时有标记。
       expect(written.ids).toEqual([])
       expect(written.hidden).toBe(true)
 

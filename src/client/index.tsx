@@ -323,6 +323,9 @@ export function checklistView(
           {list.hidden ? <span data-codex-models-hidden={true}>{say('modelChecklist.hidden')}</span> : null}
         </>
       )}
+      afterList={(!list.hidden && list.custom && list.selected.length === 0)
+        ? <p data-codex-models-retracted={true} role="status" style={{ margin: 0, opacity: 0.75, fontSize: '12px' }}>{say('modelChecklist.retracted')}</p>
+        : undefined}
       /* 批量动作：全选 / 反选画在清单上方的工具栏里，排在「恢复默认」之前。
          走 extraToolbarActions 而不是 onSelectAll：这样每颗按钮都带自己的 data-* 名字
          （设置页脚本与测试按名字找），禁用条件也由本仓按「勾空会被宿主退回」来定。 */
@@ -340,8 +343,8 @@ export function checklistView(
               key: 'invert',
               label: say('modelChecklist.invert'),
               onClick: batch.onInvert,
-              // 一个都没取消勾选时反选会把清单勾空——Codex 组挂零个模型会被宿主退回，所以这里禁用。
-              disabled: list.hidden || list.models.length === 0 || list.selected.length >= list.models.length,
+              // 反选可勾空（= 主动收起整组）：只在整组隐藏或清单为空时禁用。
+              disabled: list.hidden || list.models.length === 0,
               attr: 'data-codex-models-invert',
             },
           ]}
@@ -445,9 +448,7 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
       const next = checked
         ? [...current.filter(x => x !== id), id]
         : current.filter(x => x !== id)
-      // 最后一个不让取消：模型行挂零个模型会把当前型号踢出目录，
-      // 输入框里的强度轴跟着消失，宿主把那次选择退回去并报错。
-      if (next.length === 0) return prev
+      // 取消到最后一条也落显式空名单（= 主动收起整组），不再折回全选。
       void saveSelection(next).catch(() => undefined)
       return { ...prev, selected: next, custom: true }
     })
@@ -473,13 +474,12 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
     })
   }, [])
 
-  // 反选：没勾的勾上、勾上的去掉。结果为空就不落地——零个模型会被宿主退回。
+  // 反选：没勾的勾上、勾上的去掉。结果为空也照常落地（= 主动收起整组），不再被拦。
   const invertSelection = useCallback(() => {
     setModels(prev => {
       if (prev === undefined) return prev
       const current = new Set(prev.selected)
       const next = prev.models.map(model => model.id).filter(id => !current.has(id))
-      if (next.length === 0) return prev
       void saveSelection(next).catch(() => undefined)
       return { ...prev, selected: next, custom: true }
     })

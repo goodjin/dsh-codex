@@ -13,6 +13,7 @@ export type ClientLocaleKey =
   | 'modelChecklist.selectAll' | 'modelChecklist.invert'
   | 'modelChecklist.empty'
   | 'modelChecklist.visible' | 'modelChecklist.hidden'
+  | 'modelChecklist.retracted'
 
 export const NAMESPACE = 'acpCodexClient'
 
@@ -30,6 +31,7 @@ export const zh: Record<ClientLocaleKey, string> = {
   'modelChecklist.empty': '没有匹配上的模型。',
   'modelChecklist.visible': '在模型选择器里显示 Codex',
   'modelChecklist.hidden': 'Codex 不会出现在模型选择器里。',
+  'modelChecklist.retracted': '已全部不选（本组已收起，不会出现在模型选择器里，也不会接受新请求）。重新勾选任一模型即可恢复。',
 }
 
 export const en: Record<ClientLocaleKey, string> = {
@@ -46,6 +48,7 @@ export const en: Record<ClientLocaleKey, string> = {
   'modelChecklist.empty': 'No model matches.',
   'modelChecklist.visible': 'Show Codex in the model picker',
   'modelChecklist.hidden': 'Codex is hidden from the model picker.',
+  'modelChecklist.retracted': 'All deselected (this group is collapsed and no longer routed or accepting new requests). Tick any model to restore.',
 }
 
 type Params = Readonly<Record<string, string | number>>

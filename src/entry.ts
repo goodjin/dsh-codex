@@ -13,7 +13,8 @@ import Schema from '@deepseek-ai/schemastery'
 import { modelRowAdapter, providerRoute, runtimeModels } from './modelkit/index.ts'
 import type { ReportedModel } from './modelkit/index.ts'
 import { codexModelStream, refreshCodexModels } from './codex-model.ts'
-import { loadSelection } from './codex/selection.ts'
+import { setReconcileRegistration } from './codex/reconcile.ts'
+import { currentSelection, isSelectionSettled, loadSelection, markSelectionSettled } from './codex/selection.ts'
 import type { PresetConfig } from './registry.ts'
 
 export const name = '@goodjin2/dsh-codex'
@@ -64,6 +65,15 @@ export type Config = {
   efforts?: { id: string; name?: string }[]
 }
 
+/** 宿主 llm 运行时：registerAdapter / replace / emit 都在这上面。 */
+type RegistryLike = {
+  registerAdapter(providers: string[], adapter: unknown): { replace(providers: string[]): void } | undefined
+  emit?(event: string, ...args: unknown[]): void
+}
+
+/** 宿主行持有的注册句柄。 */
+type RegistrationHandle = { replace(providers: string[]): void }
+
 /**
  * 把 Codex 这一行接进宿主的模型目录。
  */
@@ -83,11 +93,69 @@ export function apply(ctx: unknown, config: Config): void {
     ledger.record(presetId, models)
   }
 
-  // 用户勾了哪些模型：先读进内存快照，模型行第一次发布清单时就按它来。
-  // 读文件是异步的，不等它——第一份清单照常发布，读完之后由刷新补发一次。
-  void loadSelection()
-    .then(() => refreshCodexModels())
-    .catch(() => {})
+  // —— 小型注册生命周期 ——
+  // 这一行持有唯一一份 adapter、一个注册句柄、一组「当前是否已注册」状态。勾选是这一行
+  // 唯一的开关：显式空名单 = 主动撤销本组路由（`replace([])`），运行时目录里不再有它；
+  // 恢复任一条目 = `replace([route])` 注册回来。句柄只有一份，绝不重复 registerAdapter
+  // （撞 DUPLICATE_ADAPTER）；只在注册状态真正变化时才 replace，避免无谓的目录重载。
+  const provider = providerRoute(config.presetId)
+  let registryRef: RegistryLike | undefined
+  let registration: RegistrationHandle | undefined
+  let mounted = false
+  let disposed = false
+
+  /** 非空清单变更时补发一次目录变更事件：宿主靠它重载快照，否则旧目录缓存会继续展示。 */
+  const publishModelsUpdated = (): void => {
+    try {
+      registryRef?.emit?.('llm/models-updated', provider)
+    } catch {
+      // 目录重载是尽力而为的通知：emit 坏了不该把注册状态拖下水。
+    }
+  }
+
+  /**
+   * 按当前生效的勾选协调注册（宿主行自己读盘决定撤空 / 注册）：显式空名单 → 撤空路由；
+   * 未落定 → 不动作；其余 → 注册 / 保持路由。落定之前绝不据此决定注册，否则一次异步
+   * 读盘会把用户主动收起的空名单又显示成全量。撤空与注册都只在状态真正变化时动作。
+   * 经跨入口桥交给路由行：保存勾选 / 切换 hidden 后触发它重新协调一次。
+   */
+  const reconcileRegistration = (): void => {
+    if (disposed || !mounted) return
+    const selection = currentSelection()
+    if (selection !== undefined && selection.length === 0) {
+      if (registration === undefined) return // 从没注册过：没什么可撤（首次空名单走 settleStartup）。
+      registration.replace([])
+      return
+    }
+    // register：未注册则首次 registerAdapter，已注册则保持路由（replace 幂等，无需动作）。
+    if (registration === undefined) {
+      const handle = registryRef?.registerAdapter([provider], adapter)
+      if (handle !== undefined) registration = handle
+      // 非空名单（含恢复到非空）时补发一次目录变更事件：宿主靠它重载快照，
+      // 否则旧目录缓存会继续展示。撤空走 adapters-updated 已够（本组消失）。
+      publishModelsUpdated()
+    }
+  }
+  setReconcileRegistration(reconcileRegistration)
+
+  /** 启动读盘跑完后调一次：放行注册，并按落定后的选择协调一次。 */
+  const settleStartup = (): void => {
+    markSelectionSettled()
+    if (!isSelectionSettled()) return
+    const selection = currentSelection()
+    if (selection !== undefined && selection.length === 0) {
+      // 首次启动就是空名单：先按默认注册（宿主不允许空名单首注册），紧接着撤空路由，
+      // 让运行时目录里不再有本组。注册与撤空都在读盘之后发生，不存在同步窗口会把
+      // 收起的空名单短暂显示成全量。之后每次协调都走 replace([])，句柄持续存在。
+      if (registration === undefined) {
+        const handle = registryRef?.registerAdapter([provider], adapter)
+        if (handle !== undefined) registration = handle
+      }
+      registration?.replace([])
+      return
+    }
+    reconcileRegistration()
+  }
 
   const adapter = modelRowAdapter({
     presetId: config.presetId,
@@ -100,20 +168,22 @@ export function apply(ctx: unknown, config: Config): void {
   })
 
   const registry = registryOf(ctx)
+  registryRef = registry
   if (registry === undefined) {
     process.stderr.write(`[codex] no host model directory; the ${config.presetId} row is registered but invisible to the picker\n`)
     return
   }
-  registry.registerAdapter([providerRoute(config.presetId)], adapter)
+  mounted = true
+
+  // 挂载时：先读勾选落定、放行注册，再问一次目录刷新清单。前一步（读盘）完成才决定
+  // 注册与否（绝不先注册再等读盘，否则会把收起的空名单短暂显示成全量）；问一次网关刷新
+  // 清单是独立的「发射后不管」，不阻塞注册决策。统一兜底：宿主把未捕获的 rejection 当致命错误。
+  void loadSelection()
+    .then(() => settleStartup())
+    .then(() => refreshCodexModels())
+    .catch(() => {})
 }
 
-type RegistryLike = {
-  registerAdapter(providers: string[], adapter: unknown): unknown
-}
-
-/**
- * 读宿主的 LLM 模型目录，或 `undefined`（这台宿主没有目录）。
- */
 function registryOf(ctx: unknown): RegistryLike | undefined {
   if (typeof ctx !== 'object' || ctx === null) return undefined
   const getter = ctx as { get?: unknown }
@@ -136,5 +206,9 @@ function registryOf(ctx: unknown): RegistryLike | undefined {
   }
   if (typeof llm !== 'object' || llm === null) return undefined
   const register = (llm as { registerAdapter?: unknown }).registerAdapter
-  return typeof register === 'function' ? (llm as RegistryLike) : undefined
+  const emit = (llm as { emit?: unknown }).emit
+  if (typeof register !== 'function') return undefined
+  const registry = llm as RegistryLike
+  if (typeof emit === 'function') return registry
+  return { registerAdapter: registry.registerAdapter }
 }
