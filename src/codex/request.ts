@@ -76,6 +76,29 @@ export function buildResponsesBody(input: {
       }
     }
   }
+  // Pre-reserve every already-legal call_id in the request — from BOTH assistant
+  // tool-call parts AND tool-result messages — BEFORE any sanitize() runs during the
+  // input map below. This guarantees a legal id (e.g. "call_1") is never displaced by
+  // an illegal id whose call_<n> replacement would land on it: the illegal side skips
+  // to the next free sequence number (see createCallIdMapper.reserve). Reserving a
+  // legal id whose output later gets dropped is harmless — it only wastes a sequence
+  // number the dropped id would have used, never causes a collision. This mirrors the
+  // name mapper's pre-reservation and closes the same P1 class of bug for call_ids.
+  for (const message of input.messages) {
+    if (message?.role === 'assistant' && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === 'tool-call' && typeof part.id === 'string' && part.id !== '') {
+          callIdMap.reserve(part.id)
+        }
+      }
+    } else if (message?.role === 'tool') {
+      const toolCallId = (message as Record<string, unknown>)['toolCallId']
+        ?? (message as Record<string, unknown>)['tool_call_id']
+      if (typeof toolCallId === 'string' && toolCallId !== '') {
+        callIdMap.reserve(toolCallId)
+      }
+    }
+  }
   const body: Record<string, unknown> = {
     model: input.model,
     stream: true,
@@ -288,16 +311,29 @@ function createToolNameMapper(): {
  * request fail with a 400 "Invalid 'input[N].call_id': string too long" once replay
  * reached those items. This maps any illegal call_id to a short legal one (call_<n>),
  * bijectively and per-request, so function_call and function_call_output for the same
- * original call_id stay paired. Legal call_ids are reserved first and pass through
- * unchanged. The model's fresh tool_call ids are model-generated and legal, so they
- * pass through here without a reverse table (store:false → the request is self-contained;
- * call_id is only an in-request pairing key).
+ * original call_id stay paired. Every already-legal call_id in the request (from either
+ * an assistant tool-call part or a tool-result message) is pre-reserved BEFORE any
+ * illegal id is mapped, so a legal id is never displaced by an illegal id that happens
+ * to clean onto its call_<n> replacement — the illegal side yields the next free
+ * sequence number instead. The model's fresh tool_call ids are model-generated and
+ * legal, so they pass through here without a reverse table (store:false → the request
+ * is self-contained; call_id is only an in-request pairing key).
  */
-function createCallIdMapper(): { sanitize: (rawCallId: string) => string } {
+function createCallIdMapper(): { sanitize: (rawCallId: string) => string; reserve: (rawCallId: string) => void } {
   const CALL_ID_PATTERN = /^[a-zA-Z0-9_-]{1,40}$/
   const cache = new Map<string, string>()
+  const taken = new Set<string>()
   let nextSerial = 1
   return {
+    // Register an already-legal call_id as taken (identity), so a later illegal id
+    // whose call_<n> replacement would land on it must skip to the next free number.
+    // Illegal raw ids are ignored here: they get a fresh sequence number on sanitize.
+    reserve(rawCallId: string): void {
+      if (!CALL_ID_PATTERN.test(rawCallId)) return
+      if (cache.has(rawCallId)) { taken.add(cache.get(rawCallId)!); return }
+      cache.set(rawCallId, rawCallId)
+      taken.add(rawCallId)
+    },
     sanitize(rawCallId: string): string {
       const cached = cache.get(rawCallId)
       if (cached !== undefined) return cached
@@ -308,13 +344,17 @@ function createCallIdMapper(): { sanitize: (rawCallId: string) => string } {
         result = rawCallId
       } else {
         // Illegal id (too long or contains a disallowed char like '|'): replace with
-        // a fresh short legal id. Serial is monotonic per request, so distinct illegal
-        // ids get distinct replacements (bijective); the same illegal id is cached, so
-        // repeated occurrences map identically.
-        result = `call_${nextSerial}`
-        nextSerial += 1
+        // a fresh short legal id. Advance past any call_<n> already taken by a legal
+        // id (reserved earlier), so distinct illegal ids get distinct replacements
+        // and never collide with a legal id (bijective). The same illegal id is
+        // cached, so repeated occurrences map identically.
+        do {
+          result = `call_${nextSerial}`
+          nextSerial += 1
+        } while (taken.has(result))
       }
       cache.set(rawCallId, result)
+      taken.add(result)
       return result
     },
   }
