@@ -135,6 +135,8 @@ const LABELS: Record<string, string> = {
   'modelChecklist.search': '搜模型名或 id',
   'modelChecklist.summary': '共 {total} 个模型，勾上的 {selected} 个会出现在模型选择器里。',
   'modelChecklist.restore': '恢复默认',
+  'modelChecklist.selectAll': '全选',
+  'modelChecklist.invert': '反选',
   'modelChecklist.empty': '没有匹配上的模型。',
   'modelChecklist.visible': '在模型选择器里显示 Codex',
   'modelChecklist.hidden': 'Codex 不会出现在模型选择器里。',
@@ -143,6 +145,15 @@ const LABELS: Record<string, string> = {
 function say(key: string, params?: Record<string, string | number>): string {
   const template = LABELS[key] ?? key
   return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+}
+
+type BatchHandlers = {
+  onSelectAll: ReturnType<typeof vi.fn>
+  onInvert: ReturnType<typeof vi.fn>
+}
+
+function makeBatch(): BatchHandlers {
+  return { onSelectAll: vi.fn(), onInvert: vi.fn() }
 }
 
 type Handlers = {
@@ -166,9 +177,16 @@ function makeHandlers(overrides: Partial<Handlers> = {}): Handlers {
 
 function render(
   list: ListState,
-  options: { query?: string; busy?: boolean; handlers?: Handlers } = {},
-): { view: ReactNode; handlers: Handlers } {
+  options: {
+    query?: string
+    busy?: boolean
+    handlers?: Handlers
+    /** 批量动作（全选 / 反选）；不传 = 调用方没接，两个按钮都不该出现。 */
+    batch?: BatchHandlers
+  } = {},
+): { view: ReactNode; handlers: Handlers; batch: BatchHandlers } {
   const handlers = options.handlers ?? makeHandlers()
+  const batch = options.batch ?? makeBatch()
   const view = checklistView(
     list,
     options.query ?? '',
@@ -179,8 +197,11 @@ function render(
     options.busy ?? false,
     handlers.onVisibleChange,
     say,
+    undefined,
+    undefined,
+    { onSelectAll: batch.onSelectAll, onInvert: batch.onInvert },
   )
-  return { view, handlers }
+  return { view, handlers, batch }
 }
 
 // --- 视图结构 ---
@@ -349,6 +370,55 @@ describe('点击：勾选、刷新、恢复默认与总开关', () => {
     const { view, handlers } = render(state())
     ;(toggleBox(view).props['onChange'] as ChangeEvent<{ checked: boolean }>)({ target: { checked: false } })
     expect(handlers.onVisibleChange).toHaveBeenCalledWith(false)
+  })
+})
+
+// --- 批量按钮（全选 / 反选，落在模型清单上方的工具栏） ---
+
+describe('codex 模型清单段的批量按钮', () => {
+  it('全选与反选都画在工具栏里、文案与 data-* 名字对得上', () => {
+    const { view } = render(state())
+    const all = byData(view, 'data-codex-models-select-all')
+    const invert = byData(view, 'data-codex-models-invert')
+    expect(all).toBeDefined()
+    expect(invert).toBeDefined()
+    expect(text(all)).toBe('全选')
+    expect(text(invert)).toBe('反选')
+  })
+
+  it('反选排在恢复默认之前（同一根工具栏，批量动作在前）', () => {
+    const { view } = render(state())
+    const nodes = elements(view)
+    const invertAt = nodes.findIndex(element => element.props['data-codex-models-invert'] === true)
+    const restoreAt = nodes.findIndex(element => element.props['data-codex-models-restore'] === true)
+    expect(invertAt).toBeGreaterThan(-1)
+    expect(restoreAt).toBeGreaterThan(invertAt)
+  })
+
+  it('点全选转给 onSelectAll、点反选转给 onInvert', () => {
+    const { view, batch } = render(state())
+    click(view, 'data-codex-models-select-all')
+    click(view, 'data-codex-models-invert')
+    expect(batch.onSelectAll).toHaveBeenCalledTimes(1)
+    expect(batch.onInvert).toHaveBeenCalledTimes(1)
+  })
+
+  it('一个都没取消勾选时反选禁用（反选会把清单勾空）', () => {
+    const full = state({ selected: ['gpt-5', 'gpt-5-codex', 'o4-mini'] })
+    expect(byData(render(full).view, 'data-codex-models-invert')?.props['disabled']).toBe(true)
+    expect(byData(render(state()).view, 'data-codex-models-invert')?.props['disabled']).toBe(false)
+  })
+
+  it('busy 时全选与反选都禁用', () => {
+    const { view } = render(state(), { busy: true })
+    expect(byData(view, 'data-codex-models-select-all')?.props['disabled']).toBe(true)
+    expect(byData(view, 'data-codex-models-invert')?.props['disabled']).toBe(true)
+  })
+
+  it('没接批量动作时两个按钮都不出现', () => {
+    const view = checklistView(state(), '', vi.fn(), vi.fn(), vi.fn(), vi.fn(), false, vi.fn(), say)
+    expect(byData(view, 'data-codex-models-select-all')).toBeUndefined()
+    expect(byData(view, 'data-codex-models-invert')).toBeUndefined()
   })
 })
 
