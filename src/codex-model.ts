@@ -13,7 +13,7 @@ import { buildResponsesBody } from './codex/request.ts'
 import { parseResponsesStream, CodexStreamError } from './codex/stream.ts'
 import { describeError, redactDiagnostic, recoveryCode } from './codex/diagnostics.ts'
 import { loadCatalog } from './codex/catalog.ts'
-import { applySelection, currentSelection } from './codex/selection.ts'
+import { applySelection, currentHidden, currentSelection } from './codex/selection.ts'
 import { updateQuota } from './codex/quota.ts'
 
 /** 运行时清单写进目录账本时用的形状。 */
@@ -114,6 +114,14 @@ export function codexModelStream(
   return (presetId: string, request: ModelTurnRequest): AsyncGenerator<ModelStreamChunk> | undefined => {
     const preset = config.presets[presetId]
     if (preset === undefined || preset.agent !== 'codex-global') return undefined
+
+    // 请求准入：本组被收起（显式空名单，或用户在 hidden 开关上关掉了整组）时，
+    // 在真正启动流之前拒绝。宿主 prepareCall 捕获的是当时的注册对象，所以这里
+    // 再查一次当前选择，堵住「先 prepare、再收起、再启动流」的窗口。已经在跑的流
+    // 不循环检查（不中断半条回答）；只在起点把关。用宿主原生英文报错，不做中文映射。
+    if (currentHidden() || currentSelection()?.length === 0) {
+      throw new Error('model-kit: this Codex group is deselected (no enabled models); tick at least one model in Settings to restore it')
+    }
 
     return streamWithDiagnostics(presetId, request)
   }

@@ -30,12 +30,14 @@ describe('wiring', () => {
   })
 })
 
-it('registers its model row under the host declared-service guard', () => {
+it('registers its model row under the host declared-service guard', async () => {
   const providers: string[] = []
   const ctx = { get(key: string) {
     if (!inject.includes(key)) throw new Error(`undeclared service: ${key}`)
     return { registerAdapter(routes: string[]) { providers.push(...routes) } }
   } }
   apply(ctx, { presetId: 'codex-wiring-test', agent: 'test' })
+  // 注册发生在启动读盘（loadSelection，含异步 fs 读）落定之后：等启动链跑完再断言。
+  await new Promise(resolve => setTimeout(resolve, 50))
   expect(providers).toEqual(['acp:codex-wiring-test'])
 })

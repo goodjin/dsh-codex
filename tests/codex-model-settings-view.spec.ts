@@ -403,9 +403,10 @@ describe('codex 模型清单段的批量按钮', () => {
     expect(batch.onInvert).toHaveBeenCalledTimes(1)
   })
 
-  it('一个都没取消勾选时反选禁用（反选会把清单勾空）', () => {
+  it('反选只在整组隐藏或没有模型时禁用（勾空 = 主动收起，是合法状态，不再禁用）', () => {
+    // 反选把清单勾空 = 主动撤销本组路由，是用户拍定的合法终态；只有整组隐藏或空清单才禁用反选。
     const full = state({ selected: ['gpt-5', 'gpt-5-codex', 'o4-mini'] })
-    expect(byData(render(full).view, 'data-codex-models-invert')?.props['disabled']).toBe(true)
+    expect(byData(render(full).view, 'data-codex-models-invert')?.props['disabled']).toBe(false)
     expect(byData(render(state()).view, 'data-codex-models-invert')?.props['disabled']).toBe(false)
   })
 

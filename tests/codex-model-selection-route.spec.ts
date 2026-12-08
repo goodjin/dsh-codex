@@ -239,7 +239,7 @@ describe('codex models route (selection)', () => {
     expect(existsSync(join(dir, 'codex', 'selection.json'))).toBe(false)
   })
 
-  it('老契约不受影响：POST ids=[] 仍当「没勾过」，全显（防零模型事故没破）', async () => {
+  it('POST ids=[] = 主动收起本组：空名单落盘、清单变空（旧「空=全显」折回不再成立）', async () => {
     const dir = useTempHome()
     const published: { models: readonly { id: string }[] }[] = []
     const deps = { onRuntimeModels: (_presetId: string, models: readonly { id: string }[]) => { published.push({ models }) } }
@@ -251,8 +251,8 @@ describe('codex models route (selection)', () => {
     await models.handler(fakeRequest('POST', JSON.stringify({ ids: [] })), fakeResponse() as unknown as ServerResponse)
     await new Promise(resolve => setTimeout(resolve, 50))
 
-    // 只有显式隐藏标记才隐藏：空名单没有标记，清单照旧全在。
-    expect(published[published.length - 1]?.models.map(m => m.id)).toEqual(['gpt-6.1-sol', 'gpt-6-astra'])
+    // 显式空名单 = 收起：不再折回全显，清单变空；存储写 { ids: [] }。
+    expect(published[published.length - 1]?.models.map(m => m.id)).toEqual([])
     const { readFileSync } = await import('node:fs')
     const written = JSON.parse(readFileSync(join(dir, 'codex', 'selection.json'), 'utf8')) as { ids: string[]; hidden?: boolean }
     expect(written.ids).toEqual([])
@@ -260,6 +260,6 @@ describe('codex models route (selection)', () => {
 
     const get = fakeResponse()
     await models.handler(fakeRequest('GET'), get as unknown as ServerResponse)
-    expect(JSON.parse(get.body())).toMatchObject({ hidden: false, selected: ['gpt-6.1-sol', 'gpt-6-astra'] })
+    expect(JSON.parse(get.body())).toMatchObject({ hidden: false, selected: [] })
   })
 })

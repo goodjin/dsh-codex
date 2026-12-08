@@ -12,6 +12,7 @@ import { loadCredential } from './codex/auth.ts'
 import { loadCatalog } from './codex/catalog.ts'
 import { startCodexLogin } from './codex/login.ts'
 import { currentHidden, currentSelection, hideSelection, resetSelection, saveSelection, showSelection } from './codex/selection.ts'
+import { reconcileProviderRoute } from './codex/reconcile.ts'
 import { refreshCodexModels } from './codex-model.ts'
 
 export const name = 'acp-codex-routes'
@@ -101,6 +102,8 @@ export function apply(ctx: RouteContext): void {
               else await hideSelection()
               // 等发布落地再应答：界面下一步要刷新的就是这份目录。
               await refreshCodexModels()
+              // hidden 开关改了整组的发布 / 路由：让宿主行重新协调一次（hidden 时撤路由）。
+              reconcileProviderRoute()
               send(res, {
                 ok: true,
                 selected: currentSelection() ?? all,
@@ -109,13 +112,15 @@ export function apply(ctx: RouteContext): void {
               })
               return
             }
-            // 空数组 = 一个都不选；没有 ids 字段 = 回到默认那一份。
+            // 空数组 = 一个都不选（主动收起）；没有 ids 字段 = 回到默认那一份。
             const ids = body.ids
             if (ids === undefined) await resetSelection()
             else await saveSelection(ids)
             // 勾选只失效发布状态，模型清单本身继续用上游那份。
             // 后台重新发布勾选子集：响应不等待，失败也不影响「已保存」。
             void refreshCodexModels().catch(() => {})
+            // 让宿主行按新选择重新协调注册（勾空 = 撤路由；恢复任一条目 = 注册回来）。
+            reconcileProviderRoute()
             send(res, { ok: true, selected: ids ?? all, custom: ids !== undefined, hidden: false })
             return
           }
