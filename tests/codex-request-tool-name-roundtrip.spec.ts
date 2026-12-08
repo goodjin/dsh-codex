@@ -158,4 +158,54 @@ describe('P2 孤儿 output 过滤', () => {
     const outputs = functionOutputs(body)
     expect(outputs.map(o => String(o.call_id))).toEqual(['call_1', 'call_2'])
   })
+
+  it('重复 call_id：残缺在前 + 完整在后，完整调用与其 output 都保留（顺序无关）', () => {
+    // 反例：同 call_id 先出现残缺 part（被跳过），后出现完整 part。
+    // 完整调用与它的 output 都必须保留，不能因残缺在前而被旧跳过状态屏蔽。
+    const body = buildResponsesBody({
+      model: 'gpt-6-astra',
+      messages: [
+        // 残缺在前：有 id 缺 name → 这个 part 被跳过。
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'same', arguments: '{}' }] },
+        // 完整在后：同 call_id，有 name/id → function_call 正常发出。
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'same', name: 'inspect', arguments: '{"x":1}' }] },
+        // 完整调用的 output。
+        { role: 'tool', toolCallId: 'same', content: 'result' },
+      ],
+    })
+    expect(functionCalls(body).map(c => String(c.call_id))).toEqual(['same'])
+    const outputs = functionOutputs(body)
+    expect(outputs.map(o => String(o.call_id))).toEqual(['same'])
+    expect(outputs[0]!.output).toBe('result')
+  })
+
+  it('重复 call_id：完整在前 + 残缺在后，结果与上一种顺序一致（顺序无关）', () => {
+    const body = buildResponsesBody({
+      model: 'gpt-6-astra',
+      messages: [
+        // 完整在前。
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'same', name: 'inspect', arguments: '{"x":1}' }] },
+        // 残缺在后：同 call_id，缺 name → 跳过，但不影响已保留的调用与 output。
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'same', arguments: '{}' }] },
+        { role: 'tool', toolCallId: 'same', content: 'result' },
+      ],
+    })
+    expect(functionCalls(body).map(c => String(c.call_id))).toEqual(['same'])
+    const outputs = functionOutputs(body)
+    expect(outputs.map(o => String(o.call_id))).toEqual(['same'])
+    expect(outputs[0]!.output).toBe('result')
+  })
+
+  it('独立 legacy output（无任何配对 tool-call part）保留，不误删', () => {
+    // 该 output 的 call_id 既不在 malformed 也不在 retained 集 → 无法证明是孤儿 → 保留。
+    const body = buildResponsesBody({
+      model: 'gpt-6-astra',
+      messages: [
+        { role: 'tool', tool_call_id: 'call_one', content: 'result' },
+      ],
+    })
+    const outputs = functionOutputs(body)
+    expect(outputs.map(o => String(o.call_id))).toEqual(['call_one'])
+    expect(outputs[0]!.output).toBe('result')
+  })
 })

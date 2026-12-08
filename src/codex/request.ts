@@ -24,10 +24,19 @@ export function buildResponsesBody(input: {
   // Codex tool_call stream.
   const nameMap = createToolNameMapper()
   const sanitizeName = nameMap.sanitize
-  // call_ids of tool-call parts we had to skip (missing name/id). Their paired
-  // function_call_output must be dropped too, else we'd emit an orphan output with
-  // no matching call — Codex rejects that and it breaks request self-consistency.
-  const skippedCallIds = new Set<string>()
+  // Two call_id sets, both collected from a single pre-scan of assistant tool-call
+  // parts, so the output-filtering rule below is order-independent:
+  //  - retainedCallIds: call_ids that DO have a complete part (string id+name) and
+  //    therefore will emit a function_call → their paired output must be kept.
+  //  - malformedCallIds: call_ids seen only on malformed parts (missing id/name) that
+  //    were skipped → their output is an orphan and dropped.
+  // An output is dropped only when its call_id is malformed AND not retained: that is
+  // exactly "every occurrence of this call_id was malformed". A call_id that is both
+  // malformed and complete (duplicate id, malformed first) is retained, so its output
+  // survives regardless of order. A call_id with no tool-call part at all (legacy
+  // standalone result) is in neither set and is kept — we can't prove it's an orphan.
+  const retainedCallIds = new Set<string>()
+  const malformedCallIds = new Set<string>()
   // Pre-reserve every already-legal name from both the tools array and the message
   // history BEFORE any illegal name is mapped. This guarantees a legal name is never
   // displaced by an illegal name that happens to clean onto it: the illegal side gets
@@ -41,7 +50,19 @@ export function buildResponsesBody(input: {
   for (const message of input.messages) {
     if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
     for (const part of message.content) {
-      if (part?.type === 'tool-call' && typeof part.name === 'string') {
+      if (part?.type !== 'tool-call') continue
+      const hasId = typeof part.id === 'string' && part.id !== ''
+      const hasName = typeof part.name === 'string' && part.name !== ''
+      if (hasId && hasName) {
+        // Complete part: emits a function_call, so its call_id retains its paired
+        // output regardless of where it appears relative to malformed duplicates.
+        retainedCallIds.add(part.id as string)
+      } else if (hasId) {
+        // Malformed (missing name) but has an id: no call emitted, so its id is a
+        // candidate orphan — dropped only if no complete part reuses the same id.
+        malformedCallIds.add(part.id as string)
+      }
+      if (typeof part.name === 'string') {
         nameMap.reserve(part.name)
       }
     }
@@ -57,9 +78,10 @@ export function buildResponsesBody(input: {
         if (m.role === 'tool') {
           const raw = m as Record<string, unknown>
           const toolCallId = raw['toolCallId'] ?? raw['tool_call_id']
-          // Drop outputs whose paired tool-call part was skipped above (malformed
-          // name/id), so we never send a function_call_output without its call.
-          if (typeof toolCallId === 'string' && skippedCallIds.has(toolCallId)) {
+          // Drop outputs whose call_id was only ever on a malformed tool-call part:
+          // no function_call will be emitted for it, so the output would be an orphan
+          // Codex rejects. Order-independent (see retainedCallIds / malformedCallIds).
+          if (typeof toolCallId === 'string' && malformedCallIds.has(toolCallId) && !retainedCallIds.has(toolCallId)) {
             return []
           }
           const output = typeof m.content === 'string'
@@ -89,11 +111,9 @@ export function buildResponsesBody(input: {
               const id = typeof part.id === 'string' ? part.id : ''
               const name = typeof part.name === 'string' ? part.name : ''
               if (id === '' || name === '') {
-                // Remember this call_id so the paired tool message's output is
-                // dropped too (no orphan function_call_output). Only a string id
-                // can pair with a tool message; a missing name but valid id still
-                // gets skipped but its id can't match a toolCallId it doesn't have.
-                if (id !== '') skippedCallIds.add(id)
+                // No call is emitted, so this call_id is not in retainedCallIds and
+                // its paired output is dropped (if any). Order-independent: a complete
+                // part with the same id elsewhere still emits the call and keeps its output.
                 return []
               }
               return [{ type: 'function_call', call_id: part.id, name: sanitizeName(part.name), arguments: part.arguments }]
