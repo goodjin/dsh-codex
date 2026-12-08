@@ -19,6 +19,10 @@ applyEntry({ llm: { registerAdapter(providers, value) {
   assert.deepEqual(providers, [provider])
   adapter = value
 } } }, { presetId: 'built-refresh-test', agent: 'codex-global' })
+// 注册与首次清单刷新都发生在启动读盘（loadSelection）落定之后：等 adapter 注册、
+// 且首次 refreshCodexModels 把清单写进运行时账本，再取数。
+for (let attempt = 0; attempt < 100 && adapter === undefined; attempt++) await setTimeout(10)
+assert.ok(adapter, 'entry must register the adapter after selection settles')
 const ids = async () => (await adapter.listModels(provider)).map(model => model.id)
 for (let attempt = 0; attempt < 100 && !(await ids()).includes('before-refresh'); attempt++) await setTimeout(10)
 assert.deepEqual(await ids(), ['before-refresh'])

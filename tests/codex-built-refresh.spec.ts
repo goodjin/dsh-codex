@@ -11,11 +11,23 @@ describe('published host artifacts', () => {
   it('entry and routes import the same publisher module instead of inlining separate Maps', () => {
     const entry = readFileSync(join(root, 'lib/host/entry.js'), 'utf8')
     const routes = readFileSync(join(root, 'lib/host/codex-routes.js'), 'utf8')
-    const shared = readFileSync(join(root, 'lib/host/shared/codex-model.js'), 'utf8')
+    // 真实不变量：refreshCodexModels 只有一份实现，entry 与 routes 都从同一个 shared/
+    // 块导入它（不能各自 inline 一份 publishers Map，否则路由刷新遍历的是另一份空 Map）。
+    // 具体归到哪个 shared 块由打包器决定，故只断言「来自同一 shared 块」而不写死块名。
+    const importFrom = (body: string): string | undefined => {
+      const match = body.match(/import\s*\{[^}]*\bas\s+refreshCodexModels[^}]*\}\s*from\s*"(\.\/shared\/[^"]+)"/)
+      return match?.[1]
+    }
+    const entryFrom = importFrom(entry)
+    const routesFrom = importFrom(routes)
+    expect(entryFrom).toBeDefined()
+    expect(routesFrom).toBeDefined()
+    expect(entryFrom).toBe(routesFrom)
     for (const body of [entry, routes]) {
-      expect(body).toMatch(/import .*refreshCodexModels.* from "\.\/shared\/codex-model\.js"/)
       expect(body).not.toMatch(/(?:const|let|var) publishers\s*=/)
     }
+    // 该 shared 块里 publishers 声明只有一份。
+    const shared = readFileSync(join(root, 'lib/host', entryFrom!), 'utf8')
     expect(shared.match(/(?:const|let|var) publishers\s*=/g)).toHaveLength(1)
   })
 
