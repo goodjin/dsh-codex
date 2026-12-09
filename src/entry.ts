@@ -281,5 +281,8 @@ function registryOf(ctx: unknown): RegistryLike | undefined {
   if (typeof register !== 'function') return undefined
   const registry = llm as RegistryLike
   if (typeof emit === 'function') return registry
-  return { registerAdapter: registry.registerAdapter }
+  // 必须 bind：宿主的 registerAdapter 内部用 `this.ctx.effect(...)`，一旦把函数摘下来调用，
+  // this 变 undefined → 「Cannot read properties of undefined (reading 'effect')」，
+  // 整行装载失败、provider 根本注册不进去（2026-12-09 现场，栈指向 dsh-llm registerAdapter）。
+  return { registerAdapter: registry.registerAdapter.bind(registry) }
 }
