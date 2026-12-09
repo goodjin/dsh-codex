@@ -103,6 +103,14 @@ export function apply(ctx: unknown, config: Config): void {
   let registration: RegistrationHandle | undefined
   let mounted = false
   let disposed = false
+  /**
+   * 路由当前是不是「已撤空」状态（句柄还在、路由集合里没有本组）。
+   *
+   * 撤空用 `replace([])` 做，句柄不会因此消失；所以「已注册」不等于「路由在」。
+   * 恢复勾选时必须靠这个标记把 `replace([provider])` 补回去——只凭
+   * `registration === undefined` 判断，会把「撤空过」当成「注册着」，路由永远回不来。
+   */
+  let retracted = false
 
   /** 非空清单变更时补发一次目录变更事件：宿主靠它重载快照，否则旧目录缓存会继续展示。 */
   const publishModelsUpdated = (): void => {
@@ -124,15 +132,24 @@ export function apply(ctx: unknown, config: Config): void {
     const selection = currentSelection()
     if (selection !== undefined && selection.length === 0) {
       if (registration === undefined) return // 从没注册过：没什么可撤（首次空名单走 settleStartup）。
+      if (retracted) return // 已经撤空过：不重复 replace([])，否则每次保存都重载一次目录。
       registration.replace([])
+      retracted = true
       return
     }
-    // register：未注册则首次 registerAdapter，已注册则保持路由（replace 幂等，无需动作）。
+    // register：未注册则首次 registerAdapter；注册过但被撤空则把路由填回去；其余保持不动。
     if (registration === undefined) {
       const handle = registryRef?.registerAdapter([provider], adapter)
       if (handle !== undefined) registration = handle
+      retracted = false
       // 非空名单（含恢复到非空）时补发一次目录变更事件：宿主靠它重载快照，
       // 否则旧目录缓存会继续展示。撤空走 adapters-updated 已够（本组消失）。
+      publishModelsUpdated()
+      return
+    }
+    if (retracted) {
+      registration.replace([provider])
+      retracted = false
       publishModelsUpdated()
     }
   }
@@ -152,6 +169,7 @@ export function apply(ctx: unknown, config: Config): void {
         if (handle !== undefined) registration = handle
       }
       registration?.replace([])
+      retracted = registration !== undefined
       return
     }
     reconcileRegistration()
