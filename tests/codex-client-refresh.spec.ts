@@ -2,16 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isValidElement } from 'react'
 import type { ReactNode } from 'react'
 
-const hooks = vi.hoisted(() => ({ values: [] as unknown[], setters: [] as ReturnType<typeof vi.fn>[], index: 0, levelsRefresh: vi.fn() }))
+const hooks = vi.hoisted(() => ({ values: [] as unknown[], setters: [] as ReturnType<typeof vi.fn>[], index: 0 }))
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
   useState: () => { const i = hooks.index++; return [hooks.values[i], hooks.setters[i]] },
   useCallback: (fn: unknown) => fn,
   useEffect: () => {},
-}))
-vi.mock('@goodjin2/dsh-model-settings-ui', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@goodjin2/dsh-model-settings-ui')>(),
-  useModelLevels: () => ({ refresh: hooks.levelsRefresh, row: () => undefined }),
 }))
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconGaugeOutlineRegular: () => null, IconDatabaseOutlineRegular: () => null,
@@ -22,7 +18,6 @@ beforeEach(() => {
   hooks.index = 0
   hooks.values = [{ signedIn: true }, { models: [{ id: 'old', name: 'Old' }], selected: ['old'], custom: false, hidden: false }, '', false]
   hooks.setters = hooks.values.map(() => vi.fn())
-  hooks.levelsRefresh.mockClear()
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -85,7 +80,6 @@ describe('settings refresh callback', () => {
     refresh()
     await vi.waitFor(() => expect(hooks.setters[3]).toHaveBeenLastCalledWith(false))
     expect(hooks.setters[1]).toHaveBeenCalledWith(expect.objectContaining({ models: [expect.objectContaining({ id: 'new' })] }))
-    expect(hooks.levelsRefresh).toHaveBeenCalledTimes(1)
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
   it.each(['business', 'network'])('logs %s failure, retains old list and clears busy without refreshing caches', async kind => {
@@ -100,6 +94,5 @@ describe('settings refresh callback', () => {
     expect(error).toHaveBeenCalledWith('[codex] 刷新模型列表失败', expect.any(Error))
     expect(hooks.setters[1]).not.toHaveBeenCalled()
     expect(pickerRefresh).not.toHaveBeenCalled()
-    expect(hooks.levelsRefresh).not.toHaveBeenCalled()
   })
 })
