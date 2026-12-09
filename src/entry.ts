@@ -9,12 +9,16 @@
  * 是另一套（见 `./client`）。
  */
 
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
 import Schema from '@deepseek-ai/schemastery'
 import { modelRowAdapter, providerRoute, runtimeModels } from './modelkit/index.ts'
 import type { ReportedModel } from './modelkit/index.ts'
 import { codexModelStream, refreshCodexModels } from './codex-model.ts'
 import { setReconcileRegistration } from './codex/reconcile.ts'
-import { currentSelection, isSelectionSettled, loadSelection, markSelectionSettled } from './codex/selection.ts'
+import { currentHidden, currentSelection, isSelectionSettled, loadSelection, markSelectionSettled } from './codex/selection.ts'
+import { selectionFilePath } from './modelkit/selection.ts'
 import type { PresetConfig } from './registry.ts'
 
 export const name = '@goodjin2/dsh-codex'
@@ -74,10 +78,30 @@ type RegistryLike = {
 /** 宿主行持有的注册句柄。 */
 type RegistrationHandle = { replace(providers: string[]): void }
 
+
+/**
+ * 把启动链的断点写进 `~/.dsh/codex/diag.json`（覆盖写，只留最近一次）。
+ *
+ * 为什么需要它：这一行的启动链是静默的——读盘失败、拿不到宿主目录、注册没发生，
+ * 全都 `.catch(() => {})` 吞掉或只写 stderr，而桌面版 stderr 不落盘。2026-12-09
+ * 现场「勾着却整组不出现」查了四轮都拿不到直接证据，就是缺这个自报入口。文件里
+ * 只有阶段、勾选、发布条数与错误文本，不含任何凭据。
+ */
+function writeDiag(patch: Record<string, unknown>): void {
+  try {
+    const path = join(dirname(selectionFilePath('codex')), 'diag.json')
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify({ at: new Date().toISOString(), ...patch }), 'utf8')
+  } catch {
+    // 诊断写不进去不影响这一行的任何行为。
+  }
+}
+
 /**
  * 把 Codex 这一行接进宿主的模型目录。
  */
 export function apply(ctx: unknown, config: Config): void {
+  writeDiag({ phase: 'apply', presetId: config.presetId })
   const presets: PresetConfig = {
     presets: {
       [config.presetId]: {
@@ -188,10 +212,29 @@ export function apply(ctx: unknown, config: Config): void {
   const registry = registryOf(ctx)
   registryRef = registry
   if (registry === undefined) {
+    writeDiag({ phase: 'no-host-directory', presetId: config.presetId })
     process.stderr.write(`[codex] no host model directory; the ${config.presetId} row is registered but invisible to the picker\n`)
     return
   }
   mounted = true
+
+  /** 启动链跑完后把「注册了没有、发布了哪些」落盘，供现场排查。 */
+  const dumpPublished = async (): Promise<void> => {
+    let models: unknown
+    try {
+      models = await adapter.listModels(provider)
+    } catch (error) {
+      models = `threw: ${error instanceof Error ? error.message : String(error)}`
+    }
+    writeDiag({
+      phase: 'published',
+      presetId: config.presetId,
+      registered: registration !== undefined,
+      selection: currentSelection() === undefined ? null : currentSelection(),
+      hidden: currentHidden(),
+      models: Array.isArray(models) ? models.map((model) => (model as { id?: string }).id) : models,
+    })
+  }
 
   // 挂载时：先读勾选落定、放行注册，再问一次目录刷新清单。前一步（读盘）完成才决定
   // 注册与否（绝不先注册再等读盘，否则会把收起的空名单短暂显示成全量）；问一次网关刷新
@@ -199,7 +242,14 @@ export function apply(ctx: unknown, config: Config): void {
   void loadSelection()
     .then(() => settleStartup())
     .then(() => refreshCodexModels())
-    .catch(() => {})
+    .then(() => dumpPublished())
+    .catch((error: unknown) => {
+      writeDiag({
+        phase: 'chain-error',
+        presetId: config.presetId,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      })
+    })
 }
 
 function registryOf(ctx: unknown): RegistryLike | undefined {
