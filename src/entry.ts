@@ -247,7 +247,10 @@ export function apply(ctx: unknown, config: Config): void {
       writeDiag({
         phase: 'chain-error',
         presetId: config.presetId,
+        // 带上调用栈：只有一行 message 时无法判断是链上哪一步炸的（2026-12-09 现场：
+        // phase=chain-error / reading 'effect'，从 message 完全看不出是谁在调 effect）。
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        ...(error instanceof Error && typeof error.stack === 'string' ? { stack: error.stack.split('\n').slice(0, 8) } : {}),
       })
     })
 }
