@@ -17,7 +17,7 @@ import { modelRowAdapter, providerRoute, runtimeModels } from './modelkit/index.
 import type { ReportedModel } from './modelkit/index.ts'
 import { codexModelStream, refreshCodexModels } from './codex-model.ts'
 import { setReconcileRegistration } from './codex/reconcile.ts'
-import { currentHidden, currentSelection, isSelectionSettled, loadSelection, markSelectionSettled } from './codex/selection.ts'
+import { applySelection, currentHidden, currentSelection, isSelectionSettled, loadSelection, markSelectionSettled } from './codex/selection.ts'
 import { selectionFilePath } from './modelkit/selection.ts'
 import type { PresetConfig } from './registry.ts'
 
@@ -207,6 +207,9 @@ export function apply(ctx: unknown, config: Config): void {
     modelStream: codexModelStream(presets, { onRuntimeModels }),
     collapseEfforts: config.collapseEfforts,
     efforts: config.efforts,
+    // 选择器看到的清单按勾选过滤（整组隐藏同样算数）。运行时清单写进记录时已经滤过一次，
+    // 这里再滤一次是为了兜住记录为空、退回声明清单的那条路；没勾的模型仍能被会话解析。
+    selectModels: (_presetId: string, models) => applySelection(models, currentSelection(), currentHidden()),
   })
 
   const registry = registryOf(ctx)

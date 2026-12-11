@@ -12,6 +12,15 @@ import { collapsedToCatalog, collapseEffortModels, type DeclaredEffort } from '.
 import { presetOfRoute } from './provider-route.ts'
 import type { ReportedModel } from './runtime-models.ts'
 
+/** 适配器拿到的一条模型：声明清单或运行时清单里的形状。 */
+export type ModelRowSource = {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly contextWindow?: number
+  readonly efforts?: readonly string[]
+}
+
 /** 造一个模型行适配器需要的输入。 */
 export type ModelRowAdapterOptions = {
   /** 这一行的 id。 */
@@ -30,6 +39,13 @@ export type ModelRowAdapterOptions = {
   readonly collapseEfforts?: boolean | undefined
   /** 行声明的强度，在折叠不到强度时兜底；可带自定义显示名。 */
   readonly efforts?: readonly DeclaredEffort[] | undefined
+
+  /**
+   * 按用户勾选过滤清单，只作用于 `listModels`（选择器看到的那份）；`resolveModel` 不过它，
+   * 老会话里没勾的模型照常解析。收到的是这一行最终的清单来源（运行时清单，或没有运行时
+   * 清单时退回的声明清单），返回要发布的那几条。它抛错时按「没勾过」处理，发布全量。
+   */
+  readonly selectModels?: ((presetId: string, models: readonly ModelRowSource[]) => readonly ModelRowSource[]) | undefined
 }
 
 /** 宿主运行时消费的适配器面。 */
@@ -57,10 +73,46 @@ export type ModelRowAdapterLike = {
  */
 export function modelRowAdapter(options: ModelRowAdapterOptions): ModelRowAdapterLike {
   const deps = options
-  // 单一真相：一家一旦有运行时清单就用它，没有再用操作员配置的那份。
-  // 解析与路由必须读同一份选择器宣告的清单，否则会一边宣告、一边按另一份路由。
-  const modelsFor = (presetId: string): readonly { id: string; name: string; description?: string; contextWindow?: number; efforts?: readonly string[] }[] =>
+  // 单一真相：一家一旦有运行时清单就用它，没有再用操作员配置的那份。解析与路由都读
+  // 这一份；清单发布在它之上再按勾选过滤（见 selectedFor）。
+  const modelsFor = (presetId: string): readonly ModelRowSource[] =>
     deps.runtimeModelsOf?.(presetId) ?? deps.declaredModels
+
+  // 勾选只在清单发布路径上生效。运行时清单写进记录时已经按勾选滤过一次，但记录为空、
+  // 退回声明清单的那条路没人滤，没勾的模型会从那里漏进选择器，所以发布前统一再滤一次。
+  // 读勾选出错按「没勾过」处理（发布全量），不把异常抛给宿主、也不让整组意外挂零。
+  const selectedFor = (presetId: string, models: readonly ModelRowSource[]): readonly ModelRowSource[] => {
+    const select = deps.selectModels
+    if (select === undefined) return models
+    let selected: readonly ModelRowSource[]
+    try {
+      selected = select(presetId, models)
+    } catch (error) {
+      console.warn(`model-kit: ${presetId} 读取模型勾选失败，按未勾选处理，发布全部模型: ${error instanceof Error ? error.message : String(error)}`)
+      return models
+    }
+    if (models.length > 0 && selected.length === 0) {
+      console.warn(`model-kit: ${presetId} 按勾选过滤后没有可发布的模型（全部不选，或勾选的模型都不在当前清单里）`)
+    }
+    return selected
+  }
+
+  /** 把一条模型清单变成宿主目录条目；清单发布与解析共用，保证两边宣告的能力一致。 */
+  const catalogOf = (provider: string, models: readonly ModelRowSource[]): readonly CatalogModel[] => {
+    const declaredEfforts = deps.efforts
+    // 折叠开关关上的行（id 不带强度后缀的那种）拿到一行一条；开着的把同 base 的
+    // 强度并成一条，让选择器只显示模型一次、强度单独成轴。
+    if (deps.collapseEfforts === false) {
+      return models.map(model => collapsedToCatalog(provider, {
+        baseId: model.id,
+        displayName: model.name,
+        ...(model.description === undefined ? {} : { description: model.description }),
+        efforts: undefined,
+        ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+      }, declaredEfforts))
+    }
+    return collapseEffortModels(models).map(model => collapsedToCatalog(provider, model, declaredEfforts))
+    }
 
   const adapter: ModelRowAdapterLike = {
     providerInfo: (provider: string) => ({ id: provider, name: deps.displayName }),
@@ -70,20 +122,8 @@ export function modelRowAdapter(options: ModelRowAdapterOptions): ModelRowAdapte
       if (presetId === undefined) return []
       // 先让这一行把清单备好（它自己登录、自己问上游），再回答。
       await deps.ensureModels?.(presetId)
-      const models = modelsFor(presetId)
-      const declaredEfforts = deps.efforts
-      // 折叠开关关上的行（id 不带强度后缀的那种）拿到一行一条；开着的把同 base 的
-      // 强度并成一条，让选择器只显示模型一次、强度单独成轴。
-      if (deps.collapseEfforts === false) {
-        return models.map(model => collapsedToCatalog(provider, {
-          baseId: model.id,
-          displayName: model.name,
-          ...(model.description === undefined ? {} : { description: model.description }),
-          efforts: undefined,
-          ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
-        }, declaredEfforts))
-      }
-      return collapseEffortModels(models).map(model => collapsedToCatalog(provider, model, declaredEfforts))
+      const models = selectedFor(presetId, modelsFor(presetId))
+      return catalogOf(provider, models)
     },
 
     // 运行时给每个宣告过的模型在构建时解析一次，也给会话里出现过的、从没进过目录的
@@ -94,7 +134,10 @@ export function modelRowAdapter(options: ModelRowAdapterOptions): ModelRowAdapte
       if (presetId === undefined) return { provider, id: model, name: model }
       // Resolve the exact same capabilities advertised by the picker, including
       // bare model IDs. Never silently drop reasoning or context metadata.
-      const catalog = await adapter.listModels(provider)
+      // 读没按勾选过滤的清单：勾选只决定选择器里显示哪几个，老会话里选过、现在没勾的
+      // 模型照常解析出强度轴和上下文，不退化成只有 id 和名字。
+      await deps.ensureModels?.(presetId)
+      const catalog = catalogOf(provider, modelsFor(presetId))
       const found = catalog.find(candidate => candidate.id === model)
       return found ?? { provider, id: model, name: model }
     },
