@@ -11,8 +11,31 @@ export type ResponsesEvent =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; id: string; name: string; arguments: string }
+  | { type: 'usage'; usage: { inputTokens: number; outputTokens: number; totalTokens?: number } }
   | { type: 'finish'; reason: string }
   | { type: 'error'; code: string; message: string }
+
+/**
+ * Defensively extract token usage from a `response.completed` frame's
+ * `response.usage` (OpenAI snake_case: input_tokens / output_tokens /
+ * total_tokens). Returns undefined — never throws — when the usage block is
+ * missing or the fields are not numbers, so a malformed frame silently skips
+ * the usage event instead of interrupting the stream.
+ */
+function parseUsage(
+  response: Record<string, unknown> | undefined,
+): { inputTokens: number; outputTokens: number; totalTokens?: number } | undefined {
+  const usage = response?.usage as Record<string, unknown> | undefined
+  if (usage === undefined) return undefined
+  const inputTokens = usage.input_tokens
+  const outputTokens = usage.output_tokens
+  if (typeof inputTokens !== 'number' || !Number.isFinite(inputTokens)) return undefined
+  if (typeof outputTokens !== 'number' || !Number.isFinite(outputTokens)) return undefined
+  const totalTokens = usage.total_tokens
+  return typeof totalTokens === 'number' && Number.isFinite(totalTokens)
+    ? { inputTokens, outputTokens, totalTokens }
+    : { inputTokens, outputTokens }
+}
 
 /**
  * Parse the Codex /responses SSE stream.
@@ -91,6 +114,10 @@ export async function* parseResponsesStream(
       } else if (type === 'response.completed') {
         sawFinish = true
         const response = parsed.response as Record<string, unknown> | undefined
+        // Report token usage before finish: the host treats finish as the end
+        // of this generation and would drop anything that follows it.
+        const usage = parseUsage(response)
+        if (usage !== undefined) yield { type: 'usage', usage }
         const status = (response?.status as string) ?? 'completed'
         yield { type: 'finish', reason: status === 'completed' ? 'stop' : status }
         return
