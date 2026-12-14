@@ -101,4 +101,28 @@ describe('parseResponsesStream', () => {
     ]))) events.push(e)
     expect(events).toEqual([{ type: 'finish', reason: 'stop' }])
   })
+
+  it('silently skips a null usage block and still finishes', async () => {
+    const events: unknown[] = []
+    for await (const e of parseResponsesStream(mockSSE([
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n',
+      'data: {"type":"response.completed","response":{"status":"completed","usage":null}}\n',
+    ]))) events.push(e)
+    // regression: null usage must not throw (property reads on null used to
+    // crash the parser and turn an already-streamed generation into an error).
+    expect(events).toEqual([
+      { type: 'text', text: 'Hi' },
+      { type: 'finish', reason: 'stop' },
+    ])
+  })
+
+  it('omits totalTokens when total_tokens is not a number', async () => {
+    const events: unknown[] = []
+    for await (const e of parseResponsesStream(mockSSE([
+      'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":12,"output_tokens":34,"total_tokens":"46"}}}\n',
+    ]))) events.push(e)
+    expect(events).toHaveLength(2)
+    expect(events[0]).toStrictEqual({ type: 'usage', usage: { inputTokens: 12, outputTokens: 34 } })
+    expect(events[1]).toStrictEqual({ type: 'finish', reason: 'stop' })
+  })
 })

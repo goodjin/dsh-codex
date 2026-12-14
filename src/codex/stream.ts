@@ -25,13 +25,17 @@ export type ResponsesEvent =
 function parseUsage(
   response: Record<string, unknown> | undefined,
 ): { inputTokens: number; outputTokens: number; totalTokens?: number } | undefined {
-  const usage = response?.usage as Record<string, unknown> | undefined
-  if (usage === undefined) return undefined
-  const inputTokens = usage.input_tokens
-  const outputTokens = usage.output_tokens
+  // `usage` may be null or a non-object when the upstream misbehaves; only a
+  // real object can carry the token fields. Never throw here — a malformed
+  // frame must silently skip the usage event, not interrupt the stream.
+  const usage: unknown = response?.usage
+  if (typeof usage !== 'object' || usage === null) return undefined
+  const fields = usage as Record<string, unknown>
+  const inputTokens = fields.input_tokens
+  const outputTokens = fields.output_tokens
   if (typeof inputTokens !== 'number' || !Number.isFinite(inputTokens)) return undefined
   if (typeof outputTokens !== 'number' || !Number.isFinite(outputTokens)) return undefined
-  const totalTokens = usage.total_tokens
+  const totalTokens = fields.total_tokens
   return typeof totalTokens === 'number' && Number.isFinite(totalTokens)
     ? { inputTokens, outputTokens, totalTokens }
     : { inputTokens, outputTokens }
