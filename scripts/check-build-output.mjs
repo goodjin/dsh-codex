@@ -75,7 +75,9 @@ for (const name of ['entry.js', 'codex-routes.js']) {
   const file = publishedByName.get(name)
   if (file === undefined) continue
   const body = readFileSync(file, 'utf8')
-  if (!/import .*refreshCodexModels.* from "\.\/shared\/codex-model\.js"/.test(body)
+  // 共享 publishers 实现输出为 shared/reconcile.js（codex/reconcile.ts 导出 publishers）；
+  // 入口须引用它、且自身不得复制一份 publishers 运行时状态。
+  if (!/import .*refreshCodexModels.* from "\.\/shared\/reconcile\.js"/.test(body)
       || /(?:const|let|var) publishers\s*=/.test(body)) {
     problems.push(`${name} 未引用共享 publishers 产物`)
   }

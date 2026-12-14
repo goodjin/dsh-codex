@@ -61,4 +61,44 @@ describe('parseResponsesStream', () => {
     expect(events).toHaveLength(1)
     expect((events[0] as { type: string }).type).toBe('finish')
   })
+
+  it('yields usage event before finish when response.usage is complete', async () => {
+    const events: unknown[] = []
+    for await (const e of parseResponsesStream(mockSSE([
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n',
+      'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":12,"output_tokens":34,"total_tokens":46}}}\n',
+    ]))) events.push(e)
+    expect(events).toEqual([
+      { type: 'text', text: 'Hi' },
+      { type: 'usage', usage: { inputTokens: 12, outputTokens: 34, totalTokens: 46 } },
+      { type: 'finish', reason: 'stop' },
+    ])
+    // usage must come before finish: the host treats finish as the end of the
+    // generation and would drop anything after it.
+    const usageIndex = events.findIndex((e) => (e as { type: string }).type === 'usage')
+    const finishIndex = events.findIndex((e) => (e as { type: string }).type === 'finish')
+    expect(usageIndex).toBeGreaterThanOrEqual(0)
+    expect(finishIndex).toBeGreaterThan(usageIndex)
+  })
+
+  it('skips usage event when response.completed carries no usage (backward compatible)', async () => {
+    const events: unknown[] = []
+    for await (const e of parseResponsesStream(mockSSE([
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n',
+      'data: {"type":"response.completed","response":{"status":"completed"}}\n',
+    ]))) events.push(e)
+    expect(events).toEqual([
+      { type: 'text', text: 'Hi' },
+      { type: 'finish', reason: 'stop' },
+    ])
+    expect(events.some((e) => (e as { type: string }).type === 'usage')).toBe(false)
+  })
+
+  it('silently skips usage with non-numeric fields and still finishes', async () => {
+    const events: unknown[] = []
+    for await (const e of parseResponsesStream(mockSSE([
+      'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":"12","output_tokens":null}}}\n',
+    ]))) events.push(e)
+    expect(events).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
 })

@@ -279,6 +279,14 @@ async function* streamCodex(
           yield { type: 'block-end', index, block: { type: 'tool-call', id: event.id, name: event.name, arguments: event.arguments } }
           break
         }
+        case 'usage': {
+          // Usage arrives before finish (finish ends this generation for the
+          // host). Close any open text/reasoning block first so the chunk
+          // stream stays well-formed.
+          yield* closeBlock()
+          yield { type: 'usage', usage: event.usage }
+          break
+        }
         case 'finish': {
           yield* closeBlock()
           yield { type: 'finish', reason: { kind: event.reason === 'stop' && sawToolCall ? 'tool-calls' : event.reason } }
