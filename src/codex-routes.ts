@@ -24,7 +24,7 @@ type RouteContext = {
     register: (route: {
       kind: 'exact'
       path: string
-      handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+      handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
     }) => (() => void) | void
   }
   connection: {
@@ -46,8 +46,8 @@ export function apply(ctx: RouteContext): void {
     ctx.webServer.register({
       kind: 'exact',
       path: '/acp-codex/session',
-      async handler(req, res) {
-        const admission = ctx.connection.admit(req)
+      async handler(req, res, peer) {
+        const admission = peer !== undefined ? { peer } : ctx.connection.admit(req)
         if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('unauthorized'); return }
         if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }); res.end('method not allowed'); return }
         try {
@@ -63,8 +63,8 @@ export function apply(ctx: RouteContext): void {
     ctx.webServer.register({
       kind: 'exact',
       path: '/acp-codex/models',
-      async handler(req, res) {
-        const admission = ctx.connection.admit(req)
+      async handler(req, res, peer) {
+        const admission = peer !== undefined ? { peer } : ctx.connection.admit(req)
         if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('unauthorized'); return }
         if (req.method !== 'GET' && req.method !== 'POST') { res.writeHead(405, { Allow: 'GET, POST' }); res.end('method not allowed'); return }
         try {
@@ -146,8 +146,8 @@ export function apply(ctx: RouteContext): void {
     ctx.webServer.register({
       kind: 'exact',
       path: '/acp-codex/login',
-      async handler(req, res) {
-        const admission = ctx.connection.admit(req)
+      async handler(req, res, peer) {
+        const admission = peer !== undefined ? { peer } : ctx.connection.admit(req)
         if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('unauthorized'); return }
         if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }); res.end('method not allowed'); return }
         try {

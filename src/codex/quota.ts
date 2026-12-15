@@ -68,13 +68,13 @@ export async function readQuota(): Promise<QuotaReply> {
 }
 type RouteContext = {
   effect: (fn: () => unknown, label?: string) => unknown
-  webServer: { register: (route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => (() => void) | void }
+  webServer: { register: (route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => Promise<void> }) => (() => void) | void }
   connection: { admit: (req: IncomingMessage) => { rejection: number } | { peer: unknown } }
 }
 export function apply(ctx: RouteContext): void {
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/acp-codex/quota', async handler(req, res) {
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/acp-codex/quota', async handler(req, res, peer) {
     try {
-      const admission = ctx.connection.admit(req)
+      const admission = peer !== undefined ? { peer } : ctx.connection.admit(req)
       if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('unauthorized'); return }
       const result = await readQuota()
       // 每次取数都写一份共享额度快照（fire-and-forget；写盘失败只落告警，不影响应答）。
