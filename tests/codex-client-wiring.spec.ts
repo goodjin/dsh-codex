@@ -67,4 +67,17 @@ describe('client wiring', () => {
     expect(content).toContain('在模型选择器里显示 Codex')
     expect(content).toContain('Show Codex in the model picker')
   })
+
+  /**
+   * 登录过期的呈现：宿主说过期（带 reason）时，状态行要显示原因，登录按钮要换成「重新登录」。
+   *
+   * 2026-12-26 现场：额度胶囊说「登录已过期」，状态行却说「已登录」、按钮也不出现。
+   */
+  it('登录过期时状态行显示原因、按钮换成「重新登录」', () => {
+    const content = readFileSync(fileURLToPath(new URL('../src/client/index.tsx', import.meta.url)), 'utf8')
+    expect(content).toContain("res['reason']")
+    expect(content).toContain('expired: true')
+    expect(content).toContain("say('codex.account.relogin')")
+    expect(content).toContain('state.expired ? reloginLabel')
+  })
 })

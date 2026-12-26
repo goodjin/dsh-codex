@@ -71,6 +71,8 @@ const CODEX_LOGIN_URL = '/acp-codex/login'
 type CodexAccountState = {
   readonly signedIn: boolean
   readonly reason?: string
+  /** 宿主明确判定登录已过期（刷新后官方仍拒绝凭据）：按钮文案换成「重新登录」。 */
+  readonly expired?: boolean
 }
 
 type ListedModel = {
@@ -129,9 +131,11 @@ export async function readJson(url: string, init?: RequestInit): Promise<Record<
   throw new Error(`${url} 的应答不是 JSON 对象：${text.slice(0, 200)}`)
 }
 
-async function readSession(): Promise<CodexAccountState> {
+export async function readSession(): Promise<CodexAccountState> {
   const res = await readJson(CODEX_SESSION_URL)
-  return { signedIn: res['signedIn'] === true }
+  // 宿主判定「登录已过期」时会带 reason（刷新后官方仍拒绝凭据）；没登录是另一回事，不带。
+  const reason = typeof res['reason'] === 'string' && res['reason'] !== '' ? res['reason'] : undefined
+  return { signedIn: res['signedIn'] === true, ...(reason === undefined ? {} : { reason, expired: true }) }
 }
 
 async function readModels(): Promise<ModelChecklistState> {
@@ -211,7 +215,7 @@ function filterModels(models: readonly ListedModel[], query: string): ListedMode
   )
 }
 
-function accountView(state: CodexAccountState, busy: boolean, onLogin?: () => void, onCheck?: () => void) {
+function accountView(state: CodexAccountState, busy: boolean, onLogin: () => void, onCheck: () => void, reloginLabel: string) {
   return (
     <div data-codex-account="root" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
       <div data-codex-account="status">
@@ -227,7 +231,7 @@ function accountView(state: CodexAccountState, busy: boolean, onLogin?: () => vo
             disabled={busy}
             onClick={onLogin}
           >
-            {busy ? '等待浏览器授权…' : '登录 Codex'}
+            {busy ? '等待浏览器授权…' : state.expired ? reloginLabel : '登录 Codex'}
           </button>
         )}
         <button
@@ -493,7 +497,7 @@ function CodexSettingsSection({ t }: SettingsSectionProps) {
 
   return (
     <div data-codex-settings="root" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {accountView(account, busy, () => { void login() }, () => { void checkAuth() })}
+      {accountView(account, busy, () => { void login() }, () => { void checkAuth() }, say('codex.account.relogin'))}
       <CodexQuotaPills />
       {models !== undefined && checklistView(
         models, query,

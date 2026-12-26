@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { loadCredential } from './auth.ts'
+import { loadCredential, refreshCredential, type CodexCredential } from './auth.ts'
 import { buildHeaders, CODEX_USAGE_URL, parseQuotaHeaders, parseUsageQuota, type CodexQuota } from './endpoints.ts'
 import { startCodexQuotaRefresher, toQuotaSnapshot, writeCodexQuotaSnapshot } from '../codex-quota-snapshot.ts'
 
@@ -8,15 +8,23 @@ export const inject = ['webServer', 'connection']
 export type QuotaSnapshot = { quota: CodexQuota; updatedAt: number; source: 'official-usage' | 'official-response' }
 export type QuotaReply = { ok: boolean; snapshot?: QuotaSnapshot; stale: boolean; error?: string }
 const REFRESH_MS = 60_000
+/** 官方拒绝凭据（刷新后仍 401）时的那句：设置页的「检查授权」靠它判定登录已过期。 */
+const AUTH_EXPIRED_ERROR = 'Codex 登录已过期，请重新登录'
 let owner: string | undefined
+/** 当前这份状态对应的 access_token：换了（终端重新登录、刷新、推理路径刷过）就当换了凭据，旧结论作废。 */
+let token: string | undefined
 let snapshot: QuotaSnapshot | undefined
 let lastAttempt = -Infinity
 let refreshError: string | undefined
 let pending: Promise<void> | undefined
 let generation = 0
-function selectAccount(account: string | undefined): void {
-  if (owner === account) return
-  owner = account; snapshot = undefined; lastAttempt = -Infinity; refreshError = undefined; pending = undefined; generation++
+function selectAccount(account: string | undefined, accessToken?: string): void {
+  // 还没记过令牌（刚换账号、或只有推理路径的响应头进来过）就先认下这次带来的，不动旧快照。
+  if (owner === account && (accessToken === undefined || token === undefined || accessToken === token)) {
+    if (accessToken !== undefined) token = accessToken
+    return
+  }
+  owner = account; token = accessToken; snapshot = undefined; lastAttempt = -Infinity; refreshError = undefined; pending = undefined; generation++
 }
 export function updateQuota(headers: Record<string, string>, accountId?: string): void {
   selectAccount(accountId)
@@ -27,18 +35,31 @@ export function updateQuota(headers: Record<string, string>, accountId?: string)
 export function getQuota(): CodexQuota | undefined { return snapshot?.quota }
 export async function readQuota(): Promise<QuotaReply> {
   const credential = await loadCredential()
-  selectAccount(credential?.accountId)
+  selectAccount(credential?.accountId, credential?.accessToken)
   if (!credential) return { ok: false, stale: false, error: '未登录 Codex' }
   if (!pending && Date.now() - lastAttempt >= REFRESH_MS) {
     lastAttempt = Date.now()
     const epoch = generation, startedAt = lastAttempt
     const task = (async () => {
       try {
-        const response = await fetch(CODEX_USAGE_URL, { headers: { ...buildHeaders(credential), Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) })
+        let response = await fetchUsage(credential)
+        if (response.status === 401) {
+          // 401 多半只是 access_token 到期（约 10 天一次），refresh_token 还活着：先刷新再试一次，
+          // 别一上来就让用户重新登录。刷新前重读一次磁盘——Codex CLI 或推理路径可能刚刷过，
+          // 令牌变了就直接用新的，不再拿旧 refresh_token 多刷一遍。
+          const latest = await loadCredential()
+          let renewed: CodexCredential | undefined
+          if (latest !== undefined && latest.accessToken !== credential.accessToken) renewed = latest
+          else {
+            try { renewed = await refreshCredential(credential) } catch { renewed = undefined }
+          }
+          if (epoch !== generation) return
+          if (renewed !== undefined) response = await fetchUsage(renewed)
+        }
         if (epoch !== generation) return
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) snapshot = undefined
-          throw new Error(response.status === 401 ? 'Codex 登录已过期，请重新登录' : `官方额度读取失败（HTTP ${response.status}）`)
+          throw new Error(response.status === 401 ? AUTH_EXPIRED_ERROR : `官方额度读取失败（HTTP ${response.status}）`)
         }
         const quota = parseUsageQuota(await response.json())
         if (epoch !== generation) return
@@ -65,6 +86,16 @@ export async function readQuota(): Promise<QuotaReply> {
     stale: snapshot !== undefined && (refreshError !== undefined || now - snapshot.updatedAt > 5 * REFRESH_MS || expiredWindow),
     ...(refreshError ? { error: refreshError } : {}),
   }
+}
+function fetchUsage(credential: CodexCredential): Promise<Response> {
+  return fetch(CODEX_USAGE_URL, { headers: { ...buildHeaders(credential), Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) })
+}
+/**
+ * 额度读取对登录态的结论：凭据在、刷新后官方仍拒绝 → 返回那句「登录已过期」；
+ * 其余情况（正常、未登录、网络失败、账号切换中）→ undefined。设置页的「检查授权」据此判定。
+ */
+export function authExpiredError(reply: QuotaReply): string | undefined {
+  return reply.error === AUTH_EXPIRED_ERROR ? reply.error : undefined
 }
 type RouteContext = {
   effect: (fn: () => unknown, label?: string) => unknown

@@ -5,7 +5,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconDatabaseOutlineRegular: () => null,
 }))
 
-const { readJson } = await import('../src/client/index.tsx')
+const { readJson, readSession } = await import('../src/client/index.tsx')
 
 /**
  * 宿主应答的读取：拒绝或空正文时必须给可读的错误。
@@ -57,5 +57,32 @@ describe('readJson', () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch
     await readJson('/acp-codex/login', { method: 'POST' })
     expect(fetchMock).toHaveBeenCalledWith('/acp-codex/login', { method: 'POST' })
+  })
+})
+
+/**
+ * 登录状态的读取：宿主判定「登录已过期」时要带原因并标成过期（按钮换成「重新登录」）。
+ *
+ * 2026-12-26 现场：宿主只在文件不存在时回未登录；凭据过期时状态行仍是「已登录」。
+ */
+describe('readSession', () => {
+  it('宿主判定过期 → signedIn:false，带原因与 expired', async () => {
+    respond(new Response(JSON.stringify({ ok: true, signedIn: false, reason: 'Codex 登录已过期，请重新登录' }), { status: 200 }))
+    expect(await readSession()).toEqual({ signedIn: false, reason: 'Codex 登录已过期，请重新登录', expired: true })
+  })
+
+  it('从未登录（没有 reason）→ 只有 signedIn:false', async () => {
+    respond(new Response(JSON.stringify({ ok: true, signedIn: false }), { status: 200 }))
+    expect(await readSession()).toEqual({ signedIn: false })
+  })
+
+  it('已登录 → 只有 signedIn:true，不带旧原因', async () => {
+    respond(new Response(JSON.stringify({ ok: true, signedIn: true, reason: '' }), { status: 200 }))
+    expect(await readSession()).toEqual({ signedIn: true })
+  })
+
+  it('宿主拒绝（非 2xx）→ 抛带状态码的错误，由调用方落到 reason', async () => {
+    respond(new Response('', { status: 401 }))
+    await expect(readSession()).rejects.toThrow('/acp-codex/session 返回 401')
   })
 })
