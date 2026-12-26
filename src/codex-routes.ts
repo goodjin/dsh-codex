@@ -1,7 +1,7 @@
 /**
  * Codex 宿主路由：会话状态、模型清单、登录。
  *
- * GET /acp-codex/session → 登录状态
+ * GET /acp-codex/session → 登录状态（真校验：凭据在还要官方认；刷新后仍被拒才报过期并带 reason）
  * GET /acp-codex/models → 模型清单 + 用户勾了哪些 + 是否显式隐藏
  * POST /acp-codex/models → 保存用户勾选的模型 / 刷新目录 / 开关「在模型选择器里显示 Codex」
  * POST /acp-codex/login → 启动 OAuth 登录流程（PKCE）
@@ -14,6 +14,7 @@ import { startCodexLogin } from './codex/login.ts'
 import { currentHidden, currentSelection, hideSelection, resetSelection, saveSelection, showSelection } from './codex/selection.ts'
 import { reconcileProviderRoute } from './codex/reconcile.ts'
 import { refreshCodexModels } from './codex-model.ts'
+import { authExpiredError, readQuota } from './codex/quota.ts'
 
 export const name = 'acp-codex-routes'
 export const inject = ['webServer', 'connection']
@@ -52,7 +53,11 @@ export function apply(ctx: RouteContext): void {
         if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }); res.end('method not allowed'); return }
         try {
           const cred = await loadCredential()
-          send(res, { ok: true, signedIn: cred !== undefined })
+          if (cred === undefined) { send(res, { ok: true, signedIn: false }); return }
+          // 凭据文件在 ≠ 登录还有效：借额度读取问一次官方（自带 60 秒节流，401 会先自动刷新再重试）。
+          // 刷新后仍被拒才算「登录已过期」并带上原因；网络失败之类不算——那不该把人登出。
+          const expired = authExpiredError(await readQuota())
+          send(res, expired === undefined ? { ok: true, signedIn: true } : { ok: true, signedIn: false, reason: expired })
         } catch {
           send(res, { ok: false, error: '读取凭据失败' })
         }
